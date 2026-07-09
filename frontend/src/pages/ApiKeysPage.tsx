@@ -59,7 +59,7 @@ export default function ApiKeysPage() {
     <div>
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">API Keys</h1>
-        <button onClick={() => { setShowCreate(true); setCreatedKey(null) }} className="text-sm font-medium bg-gradient-to-r from-brand-600 to-purple-600 hover:from-brand-700 hover:to-purple-700 text-white px-4 py-2 rounded-lg transition-all shadow-sm">
+        <button onClick={() => { setShowCreate(true); setCreatedKey(null) }} className="text-sm font-medium bg-gradient-to-r from-brand-600 to-cyan-600 hover:from-brand-700 hover:to-cyan-700 text-white px-4 py-2 rounded-lg transition-all shadow-sm">
           Create Key
         </button>
       </div>
@@ -124,7 +124,7 @@ export default function ApiKeysPage() {
         size="sm"
         footer={createdKey ? undefined : <>
           <button onClick={() => setShowCreate(false)} className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-700 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors">Cancel</button>
-          <button onClick={handleCreate} disabled={creating || !keyName.trim()} className="px-4 py-2 text-sm font-medium text-white bg-gradient-to-r from-brand-600 to-purple-600 rounded-lg hover:from-brand-700 hover:to-purple-700 disabled:opacity-40 transition-all">
+          <button onClick={handleCreate} disabled={creating || !keyName.trim()} className="px-4 py-2 text-sm font-medium text-white bg-gradient-to-r from-brand-600 to-cyan-600 rounded-lg hover:from-brand-700 hover:to-cyan-700 disabled:opacity-40 transition-all">
             {creating ? 'Creating...' : 'Create'}
           </button>
         </>}
@@ -141,7 +141,7 @@ export default function ApiKeysPage() {
             <div className="bg-slate-50 dark:bg-slate-700 rounded-lg p-3 mb-4">
               <code className="text-xs text-slate-800 dark:text-slate-200 break-all font-mono">{createdKey}</code>
             </div>
-            <button onClick={() => { navigator.clipboard.writeText(createdKey); alert('Copied!') }} className="w-full text-sm font-medium bg-gradient-to-r from-brand-600 to-purple-600 text-white px-4 py-2 rounded-lg hover:from-brand-700 hover:to-purple-700 transition-all mb-2">
+            <button onClick={() => { navigator.clipboard.writeText(createdKey); alert('Copied!') }} className="w-full text-sm font-medium bg-gradient-to-r from-brand-600 to-cyan-600 text-white px-4 py-2 rounded-lg hover:from-brand-700 hover:to-cyan-700 transition-all mb-2">
               Copy to Clipboard
             </button>
             <button onClick={() => { setShowCreate(false); setCreatedKey(null) }} className="w-full text-sm font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-700 px-4 py-2 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-600 transition-all">

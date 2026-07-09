@@ -224,7 +224,7 @@ export default function PredictionsPage() {
               </select>
             </div>
             <div className="flex gap-2 pt-1">
-              <button onClick={runPredictions} disabled={!selectedSource || running} className={`${btnClass} flex-1 justify-center bg-gradient-to-r from-brand-600 to-purple-600 hover:from-brand-700 hover:to-purple-700 text-white disabled:opacity-40 shadow-sm`}>
+              <button onClick={runPredictions} disabled={!selectedSource || running} className={`${btnClass} flex-1 justify-center bg-gradient-to-r from-brand-600 to-cyan-600 hover:from-brand-700 hover:to-cyan-700 text-white disabled:opacity-40 shadow-sm`}>
                 {running ? (
                   <><svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" /></svg>Predicting...</>
                 ) : 'Run Predictions'}
@@ -244,15 +244,15 @@ export default function PredictionsPage() {
         <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden mb-8 transition-colors">
           <div className="p-6 pb-4 border-b border-slate-100 dark:border-slate-700 flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-900/30 flex items-center justify-center">
-                <svg className="w-4 h-4 text-indigo-600 dark:text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+              <div className="w-8 h-8 rounded-lg bg-brand-50 dark:bg-brand-900/30 flex items-center justify-center">
+                <svg className="w-4 h-4 text-brand-600 dark:text-brand-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 3v11.25A2.25 2.25 0 006 16.5h2.25M3.75 3h-1.5m1.5 0h16.5m0 0h1.5m-1.5 0v11.25A2.25 2.25 0 0118 16.5h-2.25m-7.5 0h7.5m-7.5 0l-1 3m8.5-3l1 3m0 0l.5 1.5m-.5-1.5h-9.5m0 0l-.5 1.5M9 11.25v1.5M12 9v3.75m3-6v6" />
                 </svg>
               </div>
               <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">Batch Scoring Jobs</h2>
             </div>
             {hasActiveBatch && (
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-900/30 px-2.5 py-1 rounded-full border border-indigo-200 dark:border-indigo-800">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-900/30 px-2.5 py-1 rounded-full border border-brand-200 dark:border-brand-800">
                 <svg className="w-3 h-3 animate-spin" viewBox="0 0 24 24" fill="none"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" /></svg>
                 Auto-refreshing
               </span>
@@ -294,7 +294,7 @@ export default function PredictionsPage() {
                 ) : (
                   <div className="flex items-center gap-3">
                     <div className="flex-1 h-2 bg-slate-100 dark:bg-slate-700 rounded-full overflow-hidden">
-                      <div className={`h-full rounded-full transition-all duration-300 ${job.status === 'completed' ? 'bg-green-500' : 'bg-indigo-500'}`} style={{ width: `${job.status === 'completed' ? 100 : job.progress}%` }} />
+                      <div className={`h-full rounded-full transition-all duration-300 ${job.status === 'completed' ? 'bg-green-500' : 'bg-brand-500'}`} style={{ width: `${job.status === 'completed' ? 100 : job.progress}%` }} />
                     </div>
                     <span className="text-xs font-mono text-slate-500 dark:text-slate-400 w-32 text-right">
                       {job.total_rows ? `${job.processed_rows.toLocaleString()}/${job.total_rows.toLocaleString()}` : (job.status === 'pending' ? 'queued…' : '…')} ({job.status === 'completed' ? 100 : Math.round(job.progress)}%)
