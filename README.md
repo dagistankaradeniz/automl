@@ -2,12 +2,24 @@
 
 [![License: PolyForm Strict 1.0.0](https://img.shields.io/badge/License-PolyForm%20Strict%201.0.0-blue.svg)](./LICENSE)
 
-A full-stack AutoML platform: upload tabular data, auto-train and compare models,
-serve predictions, and monitor drift — all from a web UI.
+A full-stack AutoML platform: upload tabular or time-series data, auto-train and
+compare models, serve predictions, and monitor drift — all from a web UI.
 
-Upload a CSV/Excel dataset → run EDA → train models with [AutoGluon](https://auto.gluon.ai/)
-→ compare them on a leaderboard (with feature importance, SHAP, and diagnostic plots)
-→ serve predictions (UI or API key) → schedule retraining → monitor data/target drift.
+Upload a CSV/Excel dataset → automated EDA with pre-training bias screening →
+train classification/regression models (or a forecasting model on time-series
+data) with [AutoGluon](https://auto.gluon.ai/) → compare them on a leaderboard
+(feature importance, SHAP, diagnostic plots, forecast charts, cohort/fairness
+analysis) → promote a champion and serve predictions (UI or a stable API-key
+endpoint that always tracks the current champion) → A/B compare a challenger
+against it → export a model (AutoGluon bundle, standalone Dockerfile, or
+best-effort ONNX) → schedule retraining → monitor data/target drift.
+
+## Docs
+
+- [ARCHITECTURE.md](./ARCHITECTURE.md) — components, data model, request/task flows
+- [USER_MANUAL.md](./USER_MANUAL.md) — API keys & the predictions API (start here for integrations)
+- [USER_MANUAL_ADVANCED.md](./USER_MANUAL_ADVANCED.md) — full internal REST API reference
+- [FEATURE_ROADMAP.md](./FEATURE_ROADMAP.md) — what's built vs. what's next
 
 ## Stack
 
@@ -16,7 +28,7 @@ Upload a CSV/Excel dataset → run EDA → train models with [AutoGluon](https:/
 | Frontend | React 18 · TypeScript · Vite · Tailwind CSS |
 | Backend | FastAPI (async) · SQLAlchemy 2 · Pydantic |
 | Workers | Celery + Celery Beat (Redis broker) |
-| ML | AutoGluon · scikit-learn · SHAP · Evidently |
+| ML | AutoGluon (tabular + time series) · scikit-learn · SHAP · Evidently · ONNX |
 | Data | PostgreSQL 16 · Redis 7 |
 | Infra | Docker Compose · Alembic migrations |
 
