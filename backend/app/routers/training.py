@@ -101,21 +101,23 @@ async def get_leaderboard(project_id: UUID, db: AsyncSession = Depends(get_db)):
     )
     models = result.scalars().all()
 
-    return [
-        {
+    result_list = []
+    for m in models:
+        metrics = m.metrics or {}
+        result_list.append({
             "model_id": str(m.id),
             "model_name": m.model_name,
-            "score": list((m.metrics or {}).values())[0] if m.metrics else None,
-            "metric": list((m.metrics or {}).keys())[0] if m.metrics else None,
+            "score": metrics.get("test_score", metrics.get("val_score")),
+            "metric": metrics.get("eval_metric", "score"),
+            "greater_is_better": metrics.get("greater_is_better", True),
             "time_fit": m.training_time_seconds,
             "status": m.status,
             "rank": m.leaderboard_rank,
             "notes": m.notes,
             "tags": m.tags,
             "version": m.version,
-        }
-        for m in models
-    ]
+        })
+    return result_list
 
 
 @router.get("/leaderboard/{project_id}/feature-importance/{model_id}")
@@ -370,24 +372,25 @@ async def list_jobs(dataset_id: UUID, db: AsyncSession = Depends(get_db)):
         .order_by(ModelRecord.created_at.desc())
     )
     models = models_result.scalars().all()
-    return [
-        {
+    result_list = []
+    for m in models:
+        metrics = m.metrics or {}
+        result_list.append({
             "id": m.id,
             "model_name": m.model_name,
             "target_column": dataset.target_column if dataset else None,
             "problem_type": dataset.problem_type if dataset else None,
             "status": m.status,
-            "best_score": list(m.metrics.values())[0] if m.metrics else None,
-            "best_metric": list(m.metrics.keys())[0] if m.metrics else None,
+            "best_score": metrics.get("test_score", metrics.get("val_score")),
+            "best_metric": metrics.get("eval_metric", "score"),
             "training_time_seconds": m.training_time_seconds,
             "leaderboard_rank": m.leaderboard_rank,
             "notes": m.notes,
             "tags": m.tags,
             "version": m.version,
             "created_at": m.created_at,
-        }
-        for m in models
-    ]
+        })
+    return result_list
 
 
 @router.get("/preprocessing/{dataset_id}")

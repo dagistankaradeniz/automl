@@ -14,6 +14,8 @@ export default function EDAPage() {
   const [problemType, setProblemType] = useState('')
   const [preprocessing, setPreprocessing] = useState<Record<string, string[]>>({})
   const [expandedCol, setExpandedCol] = useState<string | null>(null)
+  const [biasReport, setBiasReport] = useState<any>(null)
+  const [excludedFeatures, setExcludedFeatures] = useState<string[]>([])
 
   useEffect(() => {
     if (!datasetId) return
@@ -32,6 +34,8 @@ export default function EDAPage() {
       if (suggestions) {
         setPreprocessing(suggestions)
       }
+      setBiasReport(res.bias_report || null)
+      setExcludedFeatures(res.excluded_features || [])
       setEdaStatus('success')
     } catch {
       setEdaStatus('error')
@@ -85,7 +89,7 @@ export default function EDAPage() {
                 <><svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182" /></svg>Re-run EDA</>
               )}
             </button>
-            <button onClick={saveConfig} className={`${btnClass} bg-gradient-to-r from-brand-600 to-purple-600 hover:from-brand-700 hover:to-purple-700 text-white shadow-sm`}>
+            <button onClick={saveConfig} className={`${btnClass} bg-gradient-to-r from-brand-600 to-cyan-600 hover:from-brand-700 hover:to-cyan-700 text-white shadow-sm`}>
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
               </svg>
@@ -184,6 +188,64 @@ export default function EDAPage() {
               </div>
             )}
           </div>
+
+          {biasReport && (
+            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 p-6 transition-colors">
+              <div className="flex items-center gap-2.5 mb-1 pb-3 border-b border-slate-100 dark:border-slate-700">
+                <div className="w-8 h-8 rounded-lg bg-amber-50 dark:bg-amber-900/30 flex items-center justify-center">
+                  <svg className="w-4 h-4 text-amber-600 dark:text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+                  </svg>
+                </div>
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">Bias Report</h2>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mb-4 mt-3">
+                Heuristic screening — protected-attribute name matches, underrepresented subgroups, and (once a target is set) outcome
+                disparity between groups. This flags columns worth a human look; it isn't a fairness certification.
+                {' '}Choose which flagged fields to exclude from training in the <span className="font-medium text-slate-600 dark:text-slate-300">Training Configuration</span> dialog.
+              </p>
+              {biasReport.flagged_columns.length === 0 ? (
+                <div className="flex items-center gap-2 text-green-600 dark:text-green-400 text-sm">
+                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                  No columns flagged
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {biasReport.flagged_columns.map((col: string) => {
+                    const info = biasReport.columns[col]
+                    const riskClass = info.risk_level === 'high'
+                      ? 'bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800'
+                      : info.risk_level === 'medium'
+                        ? 'bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                        : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-600'
+                    const isExcluded = excludedFeatures.includes(col)
+                    return (
+                      <div key={col} className="px-3 py-2.5 rounded-lg border border-slate-100 dark:border-slate-700">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-medium text-slate-900 dark:text-slate-100">{col}</span>
+                          <span className={`text-xs font-medium px-2 py-0.5 rounded-full border capitalize ${riskClass}`}>{info.risk_level} risk</span>
+                          {isExcluded && (
+                            <span className="text-xs font-medium px-2 py-0.5 rounded-full border bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 border-brand-200 dark:border-brand-800">
+                              Excluded from training
+                            </span>
+                          )}
+                        </div>
+                        {info.reasons.length > 0 && (
+                          <ul className="mt-1.5 space-y-0.5">
+                            {info.reasons.map((r: string, i: number) => (
+                              <li key={i} className="text-xs text-slate-500 dark:text-slate-400">&bull; {r}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 p-6 transition-colors">
             <div className="flex items-center gap-2.5 mb-4 pb-3 border-b border-slate-100 dark:border-slate-700">

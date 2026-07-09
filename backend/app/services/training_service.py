@@ -8,11 +8,71 @@ import pandas as pd
 import numpy as np
 from sklearn.model_selection import train_test_split
 from autogluon.tabular import TabularPredictor
+from autogluon.core.metrics import get_metric
+from autogluon.core.callbacks import AbstractCallback
 
 from app.config import settings
+from app.database import SyncSession
+from app.models.db_models import Dataset
 from app.services.preprocessing_service import (
     apply_deletion, fit_imputers, transform_imputers, save_imputers,
+    save_excluded_features,
 )
+
+
+class TrainingProgressCallback(AbstractCallback):
+    """Writes live progress to Dataset.training_progress as AutoGluon fits
+    each model, so the UI can show real status instead of a bare spinner.
+
+    AutoGluon has no built-in "% complete" — the total model count isn't
+    fixed upfront, it depends on the time budget. So `percent` is a time-
+    elapsed-vs-time_limit estimate (capped below 100 while running), and
+    `current_model` / `models_done` are exact, sourced from AutoGluon's own
+    before/after-model-fit hooks rather than estimated.
+    """
+
+    def __init__(self, dataset_id: str, time_limit: int):
+        super().__init__()
+        self.dataset_id = dataset_id
+        self.time_limit = time_limit
+        self.start_time = time.time()
+        self.models_done = 0
+
+    def _write(self, current_model: str | None):
+        elapsed = time.time() - self.start_time
+        percent = min(95.0, (elapsed / self.time_limit) * 100) if self.time_limit else 0.0
+        session = SyncSession()
+        try:
+            ds = session.query(Dataset).filter(Dataset.id == uuid.UUID(self.dataset_id)).first()
+            if ds:
+                ds.training_progress = {
+                    "current_model": current_model,
+                    "models_done": self.models_done,
+                    "elapsed_seconds": round(elapsed, 1),
+                    "time_limit": self.time_limit,
+                    "percent": round(percent, 1),
+                }
+                session.commit()
+        except Exception:
+            session.rollback()
+        finally:
+            session.close()
+
+    def before_trainer_fit(self, trainer, **kwargs):
+        self.start_time = time.time()
+        self._write(current_model=None)
+
+    def _before_model_fit(self, trainer, model, time_limit=None, stack_name="core", level=1, **kwargs):
+        self._write(current_model=model.name)
+        return False, False
+
+    def _after_model_fit(self, trainer, model_names, stack_name="core", level=1, **kwargs):
+        # trainer.get_model_names() is the authoritative fit-so-far count —
+        # more robust than accumulating len(model_names) ourselves (HPO can
+        # report multiple names per call; a crashed fit reports zero).
+        self.models_done = len(trainer.get_model_names())
+        self._write(current_model=None)
+        return False
 
 
 def map_problem_type(problem_type: str, y: pd.Series) -> str:
@@ -39,9 +99,18 @@ def prepare_data(
     random_state: int = 42,
     drop_missing_target: bool = False,
     preprocessing_config: dict | None = None,
+    excluded_features: list[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.Series, pd.Series, pd.Series, str, dict]:
     # Row/column deletion is leakage-free, so apply it up front on the full frame.
     df = apply_deletion(df, preprocessing_config, target)
+
+    # Columns the user excluded (e.g. flagged by the bias report) never reach
+    # AutoGluon at all — dropped before the split, same as any other column
+    # deletion, so they can't leak in via correlated features either.
+    if excluded_features:
+        drop_cols = [c for c in excluded_features if c in df.columns and c != target]
+        if drop_cols:
+            df = df.drop(columns=drop_cols)
 
     df = df.sample(frac=1, random_state=random_state).reset_index(drop=True)
 
@@ -121,6 +190,7 @@ def run_training(
     presets: str = "medium_quality",
     hyperparameters: dict | None = None,
     imputers: dict | None = None,
+    excluded_features: list[str] | None = None,
 ) -> dict:
     run_id = str(uuid.uuid4())[:8]
     model_dir = Path(settings.model_dir) / dataset_id / run_id
@@ -129,6 +199,9 @@ def run_training(
     # Persist the train-fitted imputers alongside the model so inference applies
     # the exact same fill values (no leakage, consistent with training).
     save_imputers(str(model_dir), imputers or {})
+    # Snapshot which columns were excluded from this run, so predictions
+    # against this model always drop the same ones (see prediction_service).
+    save_excluded_features(str(model_dir), excluded_features or [])
 
     combined_df = pd.concat([train_df, val_df], ignore_index=True)
 
@@ -153,6 +226,7 @@ def run_training(
         # once — under this container's limited/shared memory, that fan-out is
         # what was driving the process over budget and getting SIGKILLed.
         num_cpus=1,
+        callbacks=[TrainingProgressCallback(dataset_id, time_limit)],
     )
     if hyperparameters:
         fit_kwargs["hyperparameters"] = hyperparameters
@@ -162,6 +236,13 @@ def run_training(
     training_time = time.time() - start_time
 
     leaderboard = predictor.leaderboard(test_df, silent=True)
+
+    # AutoGluon reports every metric as "higher is better" internally, so
+    # loss-style metrics (RMSE, MAE, log_loss, ...) come back negated in the
+    # leaderboard. Flip them back to their natural sign for display — a
+    # regression leaderboard showing "-40979.6" for RMSE reads as broken.
+    greater_is_better = bool(get_metric(eval_metric).greater_is_better_internal)
+    sign = 1 if greater_is_better else -1
 
     models = []
     for _, row in leaderboard.iterrows():
@@ -181,9 +262,9 @@ def run_training(
                 val = None
 
             if col == "score_val":
-                model_metrics["val_score"] = val
+                model_metrics["val_score"] = val * sign if val is not None else val
             elif col == "score_test":
-                model_metrics["test_score"] = val
+                model_metrics["test_score"] = val * sign if val is not None else val
             elif col == "pred_time_val":
                 speed_metrics["pred_time_val"] = val
             elif col == "pred_time_test":
@@ -192,6 +273,9 @@ def run_training(
                 speed_metrics["fit_time"] = val
             elif col == "fit_time_marginal":
                 speed_metrics["fit_time_marginal"] = val
+
+        model_metrics["eval_metric"] = eval_metric
+        model_metrics["greater_is_better"] = greater_is_better
 
         models.append({
             "model_name": model_name,

@@ -8,6 +8,12 @@ import pandas as pd
 # exact train-fitted fill values can be re-applied at inference time.
 IMPUTERS_FILENAME = "imputers.json"
 
+# Columns excluded from training (e.g. flagged by the bias report) are
+# snapshotted here at train time, so predictions against this model always
+# drop the same columns — even if the dataset's current exclusion list
+# changes later.
+EXCLUDED_FEATURES_FILENAME = "excluded_features.json"
+
 
 # Missing-data methods this service knows how to apply. Anything else that ends
 # up in a saved config (scaling, encoding, …) is intentionally left to
@@ -156,3 +162,26 @@ def load_imputers(model_path: str) -> dict:
             return json.load(f)
     except (json.JSONDecodeError, OSError):
         return {}
+
+
+def save_excluded_features(model_path: str, excluded_features: list[str]) -> None:
+    """Persist the columns excluded from training next to the model."""
+    if not excluded_features:
+        return
+    try:
+        with open(os.path.join(model_path, EXCLUDED_FEATURES_FILENAME), "w") as f:
+            json.dump(excluded_features, f)
+    except OSError:
+        pass
+
+
+def load_excluded_features(model_path: str) -> list[str]:
+    """Load excluded features saved during training; [] if none/unreadable."""
+    path = os.path.join(model_path, EXCLUDED_FEATURES_FILENAME)
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (json.JSONDecodeError, OSError):
+        return []

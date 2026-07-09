@@ -35,6 +35,9 @@ class DatasetResponse(BaseModel):
     error_message: str | None = None
     eda_results: dict | None
     preprocessing_config: dict | None
+    bias_report: dict | None = None
+    excluded_features: list[str] | None = None
+    training_progress: dict | None = None
     created_at: datetime
     updated_at: datetime | None = None
 
@@ -62,6 +65,11 @@ class EDAResult(BaseModel):
 class PreprocessingConfig(BaseModel):
     dataset_id: UUID
     operations: dict[str, list[str]]
+
+
+class ExcludedFeaturesUpdate(BaseModel):
+    dataset_id: UUID
+    excluded_features: list[str]
 
 
 class TrainRequest(BaseModel):

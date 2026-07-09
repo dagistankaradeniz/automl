@@ -74,6 +74,19 @@ class Dataset(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     preprocessing_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     eda_results: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Per-column heuristic bias screening, computed alongside EDA (see
+    # bias_service.py): protected-attribute name matches, underrepresented
+    # subgroups, and outcome disparity once a target is known.
+    bias_report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Columns the user has chosen to exclude from training (e.g. fields the
+    # bias report flagged). Persists across sessions; snapshotted onto each
+    # trained model so predictions stay consistent with what it was trained on.
+    excluded_features: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Live progress while status == "processing" during training: current model
+    # being fit, how many have finished, and a time-budget-based percent.
+    # Populated by TrainingProgressCallback in training_service.py; cleared
+    # once the run finishes (success or failure). None the rest of the time.
+    training_progress: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 

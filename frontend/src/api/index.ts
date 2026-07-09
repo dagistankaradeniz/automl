@@ -57,6 +57,8 @@ export const eda = {
   run: (datasetId: string) => post(`${API}/eda/run/${datasetId}`),
   get: (datasetId: string) => get(`${API}/eda/results/${datasetId}`),
   updatePreprocessing: (body: any) => post(`${API}/eda/preprocessing`, body),
+  saveExcludedFeatures: (datasetId: string, excludedFeatures: string[]) =>
+    post(`${API}/eda/excluded-features`, { dataset_id: datasetId, excluded_features: excludedFeatures }),
 }
 
 export const training = {

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { datasets, training } from '../api'
+import { datasets, training, eda } from '../api'
 import ActionStatus from '../components/ActionStatus'
 import type { ActionStatusType } from '../components/ActionStatus'
 import Dialog from '../components/Dialog'
@@ -26,6 +26,7 @@ export default function TrainingPage() {
   const [tagsText, setTagsText] = useState('')
   const [version, setVersion] = useState('')
   const [confirmMissing, setConfirmMissing] = useState<{ count: number; total: number | null } | null>(null)
+  const [excludedFeatures, setExcludedFeatures] = useState<string[]>([])
 
   const hasActive = jobs.some(j => j.status === 'pending' || j.status === 'running') || ds?.status === 'processing'
 
@@ -67,8 +68,22 @@ export default function TrainingPage() {
     ])
     setDs(dsResult)
     setJobs(jobsResult)
+    setExcludedFeatures(dsResult.excluded_features || [])
     if (prepResult.target_column) setTarget(prepResult.target_column)
     if (prepResult.problem_type) setProblemType(prepResult.problem_type)
+  }
+
+  // Persisted immediately on toggle (not just on Start Training) so the
+  // choice survives across sessions and is what predictions use too.
+  const toggleExcluded = (col: string) => {
+    if (!datasetId) return
+    const next = excludedFeatures.includes(col)
+      ? excludedFeatures.filter(c => c !== col)
+      : [...excludedFeatures, col]
+    setExcludedFeatures(next)
+    eda.saveExcludedFeatures(datasetId, next).catch(() => {
+      // Non-fatal — worst case the next dialog open reloads the last saved state.
+    })
   }
 
   useEffect(() => {
@@ -221,12 +236,39 @@ export default function TrainingPage() {
       </div>
 
       {hasActive && (
-        <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4 mb-6 flex items-center gap-3">
-          <span className="w-3 h-3 rounded-full bg-blue-500 animate-pulse" />
-          <div>
-            <p className="text-sm font-medium text-blue-800 dark:text-blue-200">Training in progress</p>
-            <p className="text-xs text-blue-600 dark:text-blue-400">AutoGluon is training models. Page updates automatically every 2 seconds.</p>
+        <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4 mb-6">
+          <div className="flex items-center gap-3">
+            <span className="w-3 h-3 rounded-full bg-blue-500 animate-pulse flex-shrink-0" />
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-medium text-blue-800 dark:text-blue-200">Training in progress</p>
+              <p className="text-xs text-blue-600 dark:text-blue-400 truncate">
+                {ds.training_progress?.current_model
+                  ? `Fitting ${ds.training_progress.current_model}…`
+                  : ds.training_progress
+                    ? 'Finalizing…'
+                    : 'Starting…'}
+                {ds.training_progress != null && (
+                  <> &middot; {ds.training_progress.models_done} model{ds.training_progress.models_done === 1 ? '' : 's'} completed</>
+                )}
+              </p>
+            </div>
+            {ds.training_progress?.percent != null && (
+              <span className="text-sm font-mono font-semibold text-blue-700 dark:text-blue-300 flex-shrink-0 tabular-nums">
+                {Math.round(ds.training_progress.percent)}%
+              </span>
+            )}
           </div>
+          {ds.training_progress?.percent != null && (
+            <div className="mt-3 h-1.5 bg-blue-100 dark:bg-blue-900/40 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-blue-500 rounded-full transition-all duration-500 ease-out"
+                style={{ width: `${ds.training_progress.percent}%` }}
+              />
+            </div>
+          )}
+          <p className="text-xs text-blue-400 dark:text-blue-500 mt-2">
+            Progress is time-budget based (elapsed vs. time limit) — the exact model count is real, the percentage is an estimate since AutoGluon decides how many models to fit as it goes.
+          </p>
         </div>
       )}
 
@@ -294,6 +336,55 @@ export default function TrainingPage() {
             </div>
           </div>
         </div>
+
+        {ds.bias_report?.flagged_columns?.length > 0 && (
+          <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-700">
+            <div className="flex items-center gap-2 mb-1">
+              <svg className="w-4 h-4 text-amber-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+              </svg>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">Potential Bias Fields</label>
+            </div>
+            <p className="text-xs text-slate-400 dark:text-slate-500 mb-3">
+              Flagged by the bias report on the EDA page. Check a field to exclude it from training (and from predictions made with the resulting model).
+            </p>
+            <div className="space-y-1.5">
+              {ds.bias_report.flagged_columns
+                .filter((col: string) => col !== target)
+                .map((col: string) => {
+                  const info = ds.bias_report.columns[col]
+                  const riskClass = info.risk_level === 'high'
+                    ? 'text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/30 border-red-200 dark:border-red-800'
+                    : info.risk_level === 'medium'
+                      ? 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/30 border-amber-200 dark:border-amber-800'
+                      : 'text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-700 border-slate-200 dark:border-slate-600'
+                  const checked = excludedFeatures.includes(col)
+                  return (
+                    <label key={col} className={`flex items-start gap-2.5 px-3 py-2 rounded-lg border cursor-pointer transition-all ${
+                      checked ? 'border-brand-300 dark:border-brand-700 bg-brand-50/50 dark:bg-brand-900/10' : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+                    }`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleExcluded(col)}
+                        className="mt-0.5 rounded border-slate-300 dark:border-slate-600 text-brand-600 focus:ring-brand-500/30"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-medium text-slate-800 dark:text-slate-200">{col}</span>
+                          <span className={`text-[11px] font-medium px-1.5 py-0.5 rounded-full border capitalize ${riskClass}`}>{info.risk_level} risk</span>
+                        </div>
+                        {info.reasons?.[0] && (
+                          <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">{info.reasons[0]}</p>
+                        )}
+                      </div>
+                    </label>
+                  )
+                })}
+            </div>
+          </div>
+        )}
+
         <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-700">
           <button onClick={() => setShowAdvanced(!showAdvanced)} className="flex items-center gap-2 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors">
             <svg className={`w-4 h-4 transition-transform ${showAdvanced ? 'rotate-90' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -322,7 +413,7 @@ export default function TrainingPage() {
             </div>
           )}
         </div>
-        <button onClick={handleStartClick} disabled={starting || hasActive || !target} className="mt-6 w-full bg-gradient-to-r from-brand-600 to-purple-600 hover:from-brand-700 hover:to-purple-700 text-white px-6 py-2.5 rounded-lg text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 transition-all shadow-sm">
+        <button onClick={handleStartClick} disabled={starting || hasActive || !target} className="mt-6 w-full bg-gradient-to-r from-brand-600 to-cyan-600 hover:from-brand-700 hover:to-cyan-700 text-white px-6 py-2.5 rounded-lg text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 transition-all shadow-sm">
           {starting ? (
             <>
               <svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none">

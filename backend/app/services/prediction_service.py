@@ -6,7 +6,15 @@ import numpy as np
 from autogluon.tabular import TabularPredictor
 
 from app.config import settings
-from app.services.preprocessing_service import load_imputers, transform_imputers
+from app.services.preprocessing_service import load_imputers, transform_imputers, load_excluded_features
+
+
+def _drop_excluded(df: pd.DataFrame, model_path: str) -> pd.DataFrame:
+    """Drop columns excluded from training (see training_service) so the same
+    fields the model never saw during training are never fed to it at
+    inference either."""
+    excluded = [c for c in load_excluded_features(model_path) if c in df.columns]
+    return df.drop(columns=excluded) if excluded else df
 
 
 def load_predictor(model_path: str) -> TabularPredictor:
@@ -16,6 +24,7 @@ def load_predictor(model_path: str) -> TabularPredictor:
 def predict(model_path: str, data: list[dict], X_background: pd.DataFrame | None = None) -> list[dict]:
     predictor = load_predictor(model_path)
     df = pd.DataFrame(data)
+    df = _drop_excluded(df, model_path)
 
     # Apply the same train-fitted missing-value imputation used during training,
     # so inference inputs are handled consistently (no leakage, same fill values).
@@ -87,12 +96,14 @@ def predict_over_dataset(
 ) -> tuple[list, list[dict]]:
     """Run a saved model over a whole dataframe (a full uploaded data source).
 
-    Drops the target column if present, applies the model's persisted imputers,
-    caps the number of rows scored, and returns per-row input + prediction dicts.
+    Drops the target column and any features excluded at training time,
+    applies the model's persisted imputers, caps the number of rows scored,
+    and returns per-row input + prediction dicts.
     """
     predictor = load_predictor(model_path)
 
     X = df.drop(columns=[target_column]) if target_column and target_column in df.columns else df
+    X = _drop_excluded(X, model_path)
     if limit:
         X = X.head(limit)
 
@@ -129,6 +140,7 @@ def score_to_csv(
     predictor = load_predictor(model_path)
 
     X = df.drop(columns=[target_column]) if target_column and target_column in df.columns else df
+    X = _drop_excluded(X, model_path)
     imputers = load_imputers(model_path)
     if imputers:
         X = transform_imputers(X, imputers)

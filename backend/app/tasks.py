@@ -15,6 +15,7 @@ from app.models.db_models import (
 )
 from app.services.file_service import load_full_data
 from app.services.eda_service import run_eda
+from app.services.bias_service import run_bias_detection
 from app.services.training_service import prepare_data, run_training
 from app.services.prediction_service import score_to_csv
 
@@ -29,6 +30,7 @@ def reset_stuck_datasets(**kwargs):
         stuck = session.query(Dataset).filter(Dataset.status.in_(STUCK_STATUSES)).all()
         for ds in stuck:
             ds.status = "failed"
+            ds.training_progress = None
         session.commit()
         if stuck:
             print(f"[startup] Reset {len(stuck)} stuck dataset(s) from processing to failed")
@@ -87,6 +89,7 @@ def run_eda_task(self, dataset_id: str):
         df = load_full_data(dataset.file_path)
         eda_results = run_eda(df, dataset.target_column)
         dataset.eda_results = eda_results
+        dataset.bias_report = run_bias_detection(df, dataset.target_column, dataset.problem_type)
         dataset.status = "eda_complete"
         session.commit()
         return eda_results
@@ -124,8 +127,10 @@ def train_models_task(self, dataset_id: str, target: str, problem_type: str, tim
         project_id = dataset.project_id
         file_path = dataset.file_path
         preprocessing_config = dataset.preprocessing_config
+        excluded_features = dataset.excluded_features or []
         dataset.status = "processing"
         dataset.error_message = None
+        dataset.training_progress = None
         session.commit()
         session.close()
 
@@ -135,12 +140,12 @@ def train_models_task(self, dataset_id: str, target: str, problem_type: str, tim
         # fit on the train split only (inside prepare_data) to avoid leakage.
         train_df, val_df, test_df, _, _, _, ag_problem_type, imputers = prepare_data(
             df, target, problem_type, drop_missing_target=drop_missing_target,
-            preprocessing_config=preprocessing_config,
+            preprocessing_config=preprocessing_config, excluded_features=excluded_features,
         )
 
         training_result = run_training(
             dataset_id, train_df, val_df, test_df, target, ag_problem_type, time_limit, metric, presets,
-            hyperparameters, imputers,
+            hyperparameters, imputers, excluded_features,
         )
         run_id = training_result.get("run_id", "")
 
@@ -178,6 +183,7 @@ def train_models_task(self, dataset_id: str, target: str, problem_type: str, tim
             dataset.problem_type = ag_problem_type
             dataset.status = "ready"
             dataset.error_message = None
+            dataset.training_progress = None
         session.commit()
         return training_result
     except Exception as e:
@@ -191,6 +197,7 @@ def train_models_task(self, dataset_id: str, target: str, problem_type: str, tim
             if dataset:
                 dataset.status = "failed"
                 dataset.error_message = str(e)
+                dataset.training_progress = None
                 session.commit()
         except Exception:
             pass

@@ -6,6 +6,25 @@ import type { ActionStatusType } from '../components/ActionStatus'
 
 const MEDAL_COLORS = ['#FFD700', '#C0C0C0', '#CD7F32']
 
+const METRIC_LABELS: Record<string, string> = {
+  root_mean_squared_error: 'RMSE',
+  mean_absolute_error: 'MAE',
+  mean_squared_error: 'MSE',
+  median_absolute_error: 'MedAE',
+  mean_absolute_percentage_error: 'MAPE',
+  symmetric_mean_absolute_percentage_error: 'SMAPE',
+  r2: 'R²',
+  roc_auc: 'ROC AUC',
+  log_loss: 'Log Loss',
+  f1: 'F1',
+  accuracy: 'Accuracy',
+}
+
+function metricLabel(metric: string | undefined | null): string {
+  if (!metric) return ''
+  return METRIC_LABELS[metric] || metric.replace(/_/g, ' ')
+}
+
 export default function LeaderboardPage() {
   const { projectId } = useParams()
   const [entries, setEntries] = useState<any[]>([])
@@ -154,9 +173,15 @@ export default function LeaderboardPage() {
     return <div className="text-slate-500 dark:text-slate-400 text-center py-12">No models trained yet.</div>
   }
 
-  const bestScore = Math.max(...entries.filter(e => e.score != null).map(e => e.score))
-  const worstScore = Math.min(...entries.filter(e => e.score != null).map(e => e.score))
-  const scoreRange = bestScore - worstScore || 1
+  // Entries are already sorted best-first by leaderboard_rank; use that
+  // model's direction as the shared frame for the relative-fill bars below.
+  // (A project's leaderboard is normally all one metric — mixing metrics
+  // across datasets isn't something this bar visualization tries to handle.)
+  const greaterIsBetter = entries.find(e => e.score != null)?.greater_is_better ?? true
+  const scores = entries.filter(e => e.score != null).map(e => e.score)
+  const bestScore = greaterIsBetter ? Math.max(...scores) : Math.min(...scores)
+  const worstScore = greaterIsBetter ? Math.min(...scores) : Math.max(...scores)
+  const scoreRange = Math.abs(bestScore - worstScore) || 1
 
   return (
     <div>
@@ -169,7 +194,9 @@ export default function LeaderboardPage() {
 
       <div className="space-y-3">
         {entries.map((entry, idx) => {
-          const scorePercent = entry.score != null ? ((entry.score - worstScore) / scoreRange) * 100 : 0
+          const scorePercent = entry.score != null
+            ? (Math.abs(entry.score - worstScore) / scoreRange) * 100
+            : 0
           return (
             <div key={entry.model_id} className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 p-5 hover:shadow-md transition-shadow">
               <div className="flex items-center gap-4">
@@ -188,12 +215,12 @@ export default function LeaderboardPage() {
                   {entry.score != null && (
                     <div className="mt-2 flex items-center gap-3">
                       <div className="flex-1 h-2 bg-slate-100 dark:bg-slate-700 rounded-full overflow-hidden">
-                        <div className="h-full rounded-full bg-gradient-to-r from-brand-500 to-purple-500 transition-all" style={{ width: `${scorePercent}%` }} />
+                        <div className="h-full rounded-full bg-gradient-to-r from-brand-500 to-cyan-500 transition-all" style={{ width: `${scorePercent}%` }} />
                       </div>
                       <span className="text-sm font-mono font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
                         {entry.score.toFixed(4)}
                       </span>
-                      <span className="text-xs text-slate-400 dark:text-slate-500 capitalize">{entry.metric || ''}</span>
+                      <span className="text-xs text-slate-400 dark:text-slate-500">{metricLabel(entry.metric)}</span>
                     </div>
                   )}
                 </div>
@@ -256,7 +283,7 @@ export default function LeaderboardPage() {
             </div>
             <div className="flex justify-end gap-2 mt-6">
               <button onClick={() => setEditingNotes(null)} className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-700 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors">Cancel</button>
-              <button onClick={saveNotes} className="px-4 py-2 text-sm font-medium text-white bg-gradient-to-r from-brand-600 to-purple-600 rounded-lg hover:from-brand-700 hover:to-purple-700 transition-all">Save</button>
+              <button onClick={saveNotes} className="px-4 py-2 text-sm font-medium text-white bg-gradient-to-r from-brand-600 to-cyan-600 rounded-lg hover:from-brand-700 hover:to-cyan-700 transition-all">Save</button>
             </div>
           </div>
         </div>
