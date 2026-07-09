@@ -70,8 +70,17 @@ export const training = {
   getFeatureImportance: (projectId: string, modelId: string) => get(`${API}/training/leaderboard/${projectId}/feature-importance/${modelId}`),
   getModelVisualizations: (projectId: string, modelId: string) => get(`${API}/training/leaderboard/${projectId}/visualizations/${modelId}`),
   getShapValues: (projectId: string, modelId: string) => get(`${API}/training/leaderboard/${projectId}/shap/${modelId}`),
+  getCohortAnalysis: (projectId: string, modelId: string) => get(`${API}/training/leaderboard/${projectId}/cohort-analysis/${modelId}`),
+  compare: (body: { challenger_model_id: string; source_dataset_id: string; target_column?: string }) => post(`${API}/training/compare`, body),
   updateModel: (modelId: string, body: any) => put(`${API}/training/models/${modelId}`, body),
   downloadModel: (modelId: string) => fetch(`${API}/training/models/${modelId}/download`).then(handleResponse),
+  exportDockerfile: (modelId: string) => fetch(`${API}/training/models/${modelId}/export/dockerfile`).then(handleResponse),
+  exportOnnx: (modelId: string) => fetch(`${API}/training/models/${modelId}/export/onnx`).then(handleResponse),
+}
+
+export const timeseries = {
+  start: (body: any) => post(`${API}/timeseries/start`, body),
+  getForecast: (modelId: string) => get(`${API}/timeseries/forecast/${modelId}`),
 }
 
 export const predictions = {

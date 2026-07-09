@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.database import init_db
-from app.routers import projects, datasets, eda, training, predictions, drift, api_keys, schedules
+from app.routers import projects, datasets, eda, training, predictions, drift, api_keys, schedules, timeseries
 
 
 @asynccontextmanager
@@ -42,6 +42,7 @@ app.include_router(predictions.router)
 app.include_router(drift.router)
 app.include_router(api_keys.router)
 app.include_router(schedules.router)
+app.include_router(timeseries.router)
 
 
 @app.get("/api/health")

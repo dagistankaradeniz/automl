@@ -37,6 +37,7 @@ class DatasetResponse(BaseModel):
     preprocessing_config: dict | None
     bias_report: dict | None = None
     excluded_features: list[str] | None = None
+    timeseries_config: dict | None = None
     training_progress: dict | None = None
     created_at: datetime
     updated_at: datetime | None = None
@@ -125,10 +126,40 @@ class ChampionSelect(BaseModel):
     model_ids: list[UUID]
 
 
+class TimeSeriesTrainRequest(BaseModel):
+    dataset_id: UUID
+    target_column: str
+    timestamp_column: str
+    item_id_column: str | None = None
+    forecast_horizon: int = 7
+    freq: str | None = None
+    time_limit: int | None = 3600
+    metric: str | None = "auto"
+    presets: str | None = "medium_quality"
+    notes: str | None = None
+    tags: list[str] | None = None
+    version: str | None = None
+
+
+class CompareRequest(BaseModel):
+    """A/B evaluation: score a challenger against the project's current
+    champion (or best-ranked model, if none is set) on the same labeled
+    dataset, and report which one actually performs better."""
+    challenger_model_id: UUID
+    source_dataset_id: UUID
+    target_column: str | None = None
+
+
 class PredictRequest(BaseModel):
     model_id: UUID
     data: list[dict[str, Any]]
     explain: bool = False
+
+
+class ChampionPredictRequest(BaseModel):
+    """No model_id — the API key's project resolves to whichever model is
+    currently champion, so callers never have to track model identifiers."""
+    data: list[dict[str, Any]]
 
 
 class SourcePredictRequest(BaseModel):

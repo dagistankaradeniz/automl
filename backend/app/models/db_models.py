@@ -82,6 +82,11 @@ class Dataset(Base):
     # bias report flagged). Persists across sessions; snapshotted onto each
     # trained model so predictions stay consistent with what it was trained on.
     excluded_features: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Time-series column mapping (problem_type == "timeseries"): timestamp
+    # column, optional item_id column, forecast horizon, frequency. Set when
+    # training starts; reused to rebuild the same TimeSeriesDataFrame later
+    # when forecasting.
+    timeseries_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Live progress while status == "processing" during training: current model
     # being fit, how many have finished, and a time-budget-based percent.
     # Populated by TrainingProgressCallback in training_service.py; cleared

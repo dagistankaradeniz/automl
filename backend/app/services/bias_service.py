@@ -33,6 +33,9 @@ DISPARATE_IMPACT_THRESHOLD = 0.8
 REGRESSION_DISPARITY_THRESHOLD = 0.2
 MAX_GROUPS_ANALYZED = 20
 MIN_GROUP_SIZE_FOR_RATE = 5
+# Cohort analysis: flag a group whose error is this much worse than overall,
+# relative to the overall metric value (e.g. 15% worse accuracy/MAE).
+COHORT_GAP_THRESHOLD = 0.15
 
 
 def _tokenize(col: str) -> list[str]:
@@ -256,4 +259,104 @@ def run_bias_detection(df: pd.DataFrame, target: str | None = None, problem_type
         "columns": columns_report,
         "flagged_columns": flagged,
         "high_risk_columns": high_risk,
+    }
+
+
+def compute_prediction_metric(y_true: pd.Series, y_pred: list, problem_type: str) -> dict:
+    """Overall accuracy (classification) or MAE (regression) for a set of
+    predictions against ground truth. Shared by champion/challenger
+    comparison (run_cohort_analysis computes its own per-row version since it
+    also needs the row-level values for grouping)."""
+    is_classification = problem_type != "regression"
+    y_true = y_true.reset_index(drop=True)
+    y_pred_s = pd.Series(list(y_pred)).reset_index(drop=True)
+    if is_classification:
+        value = float((y_true.astype(str) == y_pred_s.astype(str)).mean())
+        return {"name": "accuracy", "value": round(value, 4), "greater_is_better": True, "n": int(len(y_true))}
+    value = float((y_true.astype(float) - y_pred_s.astype(float)).abs().mean())
+    return {"name": "mae", "value": round(value, 4), "greater_is_better": False, "n": int(len(y_true))}
+
+
+def run_cohort_analysis(
+    df: pd.DataFrame,
+    target: str,
+    y_pred: list,
+    problem_type: str,
+    exclude: list[str] | None = None,
+) -> dict:
+    """Post-training fairness/quality check: does this model perform worse
+    for some subgroups than others?
+
+    Unlike `run_bias_detection` (which screens raw data before training),
+    this slices *actual model performance* — accuracy for classification,
+    mean absolute error for regression — by each low-cardinality column, so
+    it needs real predictions (`y_pred`, aligned by position with `df`).
+    """
+    exclude = set(exclude or [])
+    # Accept either AutoGluon's internal labels ("binary"/"multiclass") or the
+    # coarser "classification" — only "regression" should take the MAE path.
+    is_classification = problem_type != "regression"
+
+    y_true = df[target].reset_index(drop=True)
+    y_pred_s = pd.Series(list(y_pred)).reset_index(drop=True)
+
+    if is_classification:
+        metric_name, greater_is_better = "accuracy", True
+        per_row = (y_true == y_pred_s).astype(float)
+    else:
+        metric_name, greater_is_better = "mae", False
+        per_row = (y_true.astype(float) - y_pred_s.astype(float)).abs()
+
+    overall_value = float(per_row.mean())
+
+    cohorts = {}
+    flagged_columns = []
+
+    for col in df.columns:
+        if col == target or col in exclude:
+            continue
+        s = df[col].reset_index(drop=True)
+        if not _is_groupable(s):
+            continue
+
+        tmp = pd.DataFrame({"grp": s, "metric_val": per_row})
+        groups = {}
+        for grp_val, gdf in tmp.groupby("grp"):
+            n = len(gdf)
+            if n < MIN_GROUP_SIZE_FOR_RATE:
+                continue
+            metric_value = float(gdf["metric_val"].mean())
+            gap = (overall_value - metric_value) if greater_is_better else (metric_value - overall_value)
+            groups[str(grp_val)] = {
+                "metric": round(metric_value, 4),
+                "count": n,
+                "gap": round(gap, 4),
+            }
+
+        if len(groups) < 2:
+            continue
+
+        worst_group, worst_info = max(groups.items(), key=lambda kv: kv[1]["gap"])
+        relative_gap = abs(worst_info["gap"]) / (abs(overall_value) or 1)
+        flagged = worst_info["gap"] > 0 and relative_gap > COHORT_GAP_THRESHOLD
+
+        cohorts[str(col)] = {
+            "groups": groups,
+            "worst_group": worst_group,
+            "worst_gap": worst_info["gap"],
+            "flagged": flagged,
+        }
+        if flagged:
+            flagged_columns.append(str(col))
+
+    return {
+        "target_column": target,
+        "overall_metric": {
+            "name": metric_name,
+            "value": round(overall_value, 4),
+            "n": int(len(y_true)),
+            "greater_is_better": greater_is_better,
+        },
+        "cohorts": cohorts,
+        "flagged_columns": flagged_columns,
     }

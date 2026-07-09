@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { datasets, training, eda } from '../api'
+import { datasets, training, eda, timeseries as timeseriesApi } from '../api'
 import ActionStatus from '../components/ActionStatus'
 import type { ActionStatusType } from '../components/ActionStatus'
 import Dialog from '../components/Dialog'
@@ -27,6 +27,10 @@ export default function TrainingPage() {
   const [version, setVersion] = useState('')
   const [confirmMissing, setConfirmMissing] = useState<{ count: number; total: number | null } | null>(null)
   const [excludedFeatures, setExcludedFeatures] = useState<string[]>([])
+  const [timestampColumn, setTimestampColumn] = useState('')
+  const [itemIdColumn, setItemIdColumn] = useState('')
+  const [forecastHorizon, setForecastHorizon] = useState(7)
+  const [freq, setFreq] = useState('')
 
   const hasActive = jobs.some(j => j.status === 'pending' || j.status === 'running') || ds?.status === 'processing'
 
@@ -42,8 +46,17 @@ export default function TrainingPage() {
       { value: 'rmse', label: 'RMSE' },
       { value: 'mae', label: 'MAE' },
     ],
+    timeseries: [
+      { value: 'WQL', label: 'WQL (Weighted Quantile Loss)' },
+      { value: 'MASE', label: 'MASE' },
+      { value: 'MAPE', label: 'MAPE' },
+      { value: 'SMAPE', label: 'SMAPE' },
+      { value: 'RMSE', label: 'RMSE' },
+      { value: 'WAPE', label: 'WAPE' },
+    ],
   }
   const commonMetrics = [{ value: 'auto', label: 'Auto' }]
+  const isTimeseries = problemType === 'timeseries'
   const availableMetrics = problemType
     ? [...commonMetrics, ...(metricsByProblem[problemType] || [])]
     : [...commonMetrics, ...metricsByProblem.classification, ...metricsByProblem.regression]
@@ -91,6 +104,10 @@ export default function TrainingPage() {
     setDsLoading(true)
     loadAll().finally(() => setDsLoading(false))
   }, [datasetId])
+
+  useEffect(() => {
+    setMetric('auto')
+  }, [problemType])
 
   useEffect(() => {
     if (!hasActive) return
@@ -146,23 +163,41 @@ export default function TrainingPage() {
 
   const doStartTraining = async (dropMissingTarget: boolean) => {
     if (!datasetId || !target) return
+    if (isTimeseries && !timestampColumn) return
     setConfirmMissing(null)
     setStarting(true)
     setTrainStatus('loading')
     try {
-      await training.start({
-        dataset_id: datasetId,
-        target_column: target,
-        problem_type: problemType,
-        time_limit: timeLimit,
-        metric,
-        presets,
-        hyperparameters: parseHyperparams(),
-        notes: notes || undefined,
-        tags: parseTags(),
-        version: version || undefined,
-        drop_missing_target: dropMissingTarget,
-      })
+      if (isTimeseries) {
+        await timeseriesApi.start({
+          dataset_id: datasetId,
+          target_column: target,
+          timestamp_column: timestampColumn,
+          item_id_column: itemIdColumn || null,
+          forecast_horizon: forecastHorizon,
+          freq: freq || null,
+          time_limit: timeLimit,
+          metric,
+          presets,
+          notes: notes || undefined,
+          tags: parseTags(),
+          version: version || undefined,
+        })
+      } else {
+        await training.start({
+          dataset_id: datasetId,
+          target_column: target,
+          problem_type: problemType,
+          time_limit: timeLimit,
+          metric,
+          presets,
+          hyperparameters: parseHyperparams(),
+          notes: notes || undefined,
+          tags: parseTags(),
+          version: version || undefined,
+          drop_missing_target: dropMissingTarget,
+        })
+      }
       await loadAll()
       setTrainStatus('success')
       setConfigOpen(false)
@@ -286,7 +321,7 @@ export default function TrainingPage() {
       >
         <div className="grid grid-cols-2 gap-5">
           <div>
-            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Target Column</label>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">{isTimeseries ? 'Value / Target Column' : 'Target Column'}</label>
             <select value={target} onChange={e => setTarget(e.target.value)} className="w-full border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 transition-all">
               <option value="">Select target...</option>
               {Object.keys(ds.columns_meta || {}).map((col: string) => (
@@ -300,8 +335,39 @@ export default function TrainingPage() {
               <option value="">Auto-detect</option>
               <option value="classification">Classification</option>
               <option value="regression">Regression</option>
+              <option value="timeseries">Time Series</option>
             </select>
           </div>
+          {isTimeseries && (
+            <>
+              <div>
+                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Timestamp Column</label>
+                <select value={timestampColumn} onChange={e => setTimestampColumn(e.target.value)} className="w-full border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 transition-all">
+                  <option value="">Select timestamp column...</option>
+                  {Object.keys(ds.columns_meta || {}).filter(c => c !== target).map((col: string) => (
+                    <option key={col} value={col}>{col}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Item / Series ID Column <span className="text-slate-400 font-normal">(optional)</span></label>
+                <select value={itemIdColumn} onChange={e => setItemIdColumn(e.target.value)} className="w-full border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 transition-all">
+                  <option value="">Single series (none)</option>
+                  {Object.keys(ds.columns_meta || {}).filter(c => c !== target && c !== timestampColumn).map((col: string) => (
+                    <option key={col} value={col}>{col}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Forecast Horizon (periods)</label>
+                <input type="number" min={1} value={forecastHorizon} onChange={e => setForecastHorizon(Number(e.target.value))} className="w-full border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 transition-all" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Frequency <span className="text-slate-400 font-normal">(optional, e.g. D, H, W, MS)</span></label>
+                <input type="text" value={freq} onChange={e => setFreq(e.target.value)} placeholder="Auto-detect" className="w-full border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 transition-all" />
+              </div>
+            </>
+          )}
           <div>
             <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Time Limit (seconds)</label>
             <input type="number" value={timeLimit} onChange={e => setTimeLimit(Number(e.target.value))} className="w-full border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 transition-all" />
@@ -316,14 +382,19 @@ export default function TrainingPage() {
           </div>
           <div className="col-span-2">
             <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Preset</label>
-            <div className="grid grid-cols-5 gap-2">
-              {[
+            <div className={`grid gap-2 ${isTimeseries ? 'grid-cols-4' : 'grid-cols-5'}`}>
+              {(isTimeseries ? [
+                { value: 'fast_training', label: 'Fast', desc: 'Quick baseline' },
+                { value: 'medium_quality', label: 'Medium', desc: 'Balanced' },
+                { value: 'high_quality', label: 'High', desc: 'Accurate' },
+                { value: 'best_quality', label: 'Best', desc: 'Maximum' },
+              ] : [
                 { value: 'medium_quality', label: 'Medium', desc: 'Quick baseline' },
                 { value: 'good_quality', label: 'Good', desc: 'Balanced' },
                 { value: 'high_quality', label: 'High', desc: 'Accurate' },
                 { value: 'best_quality', label: 'Best', desc: 'Maximum' },
                 { value: 'optimize_for_deployment', label: 'Deploy', desc: 'Optimized' },
-              ].map(p => (
+              ]).map(p => (
                 <button key={p.value} onClick={() => setPresets(p.value)} className={`relative rounded-lg border px-3 py-3 text-left transition-all ${
                   presets === p.value
                     ? 'border-brand-500 bg-brand-50 dark:bg-brand-900/20 ring-2 ring-brand-500/30'
@@ -394,10 +465,12 @@ export default function TrainingPage() {
           </button>
           {showAdvanced && (
             <div className="mt-4 grid grid-cols-2 gap-4">
-              <div className="col-span-2">
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Hyperparameters (JSON)</label>
-                <textarea value={hyperparamsText} onChange={e => setHyperparamsText(e.target.value)} rows={3} placeholder='{"GBM": {"num_boost_round": 100}}' className="w-full border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 rounded-lg px-3 py-2 text-sm font-mono focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 transition-all" />
-              </div>
+              {!isTimeseries && (
+                <div className="col-span-2">
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Hyperparameters (JSON)</label>
+                  <textarea value={hyperparamsText} onChange={e => setHyperparamsText(e.target.value)} rows={3} placeholder='{"GBM": {"num_boost_round": 100}}' className="w-full border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 rounded-lg px-3 py-2 text-sm font-mono focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 transition-all" />
+                </div>
+              )}
               <div>
                 <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Notes</label>
                 <input type="text" value={notes} onChange={e => setNotes(e.target.value)} placeholder="Experiment description" className="w-full border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 transition-all" />
@@ -413,7 +486,7 @@ export default function TrainingPage() {
             </div>
           )}
         </div>
-        <button onClick={handleStartClick} disabled={starting || hasActive || !target} className="mt-6 w-full bg-gradient-to-r from-brand-600 to-cyan-600 hover:from-brand-700 hover:to-cyan-700 text-white px-6 py-2.5 rounded-lg text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 transition-all shadow-sm">
+        <button onClick={handleStartClick} disabled={starting || hasActive || !target || (isTimeseries && !timestampColumn)} className="mt-6 w-full bg-gradient-to-r from-brand-600 to-cyan-600 hover:from-brand-700 hover:to-cyan-700 text-white px-6 py-2.5 rounded-lg text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 transition-all shadow-sm">
           {starting ? (
             <>
               <svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none">

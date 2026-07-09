@@ -22,3 +22,9 @@ shap>=0.46.0
 croniter>=3.0.0
 pytest>=8.3.0
 pytest-asyncio>=0.24.0
+# ONNX export (F11): AutoGluon's compile() only actually produces .onnx
+# output for RandomForest/ExtraTrees/NeuralNetTorch-family models when these
+# are installed — without them it silently no-ops instead of erroring.
+onnx>=1.17.0
+onnxruntime>=1.20.0
+skl2onnx>=1.18.0

@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db, SyncSession
 from app.models.db_models import ModelRecord, Dataset, Prediction, Vote, ApiKey, PredictionJob
 from app.schemas.schemas import (
-    PredictRequest, SourcePredictRequest, PredictionResponse, VoteCreate,
+    PredictRequest, SourcePredictRequest, PredictionResponse, VoteCreate, ChampionPredictRequest,
 )
 from app.services.prediction_service import predict, predict_over_dataset
 from app.services.file_service import load_full_data
@@ -49,7 +49,7 @@ def _run_source_prediction(body: SourcePredictRequest, limit: int) -> dict:
 
         df = load_full_data(dataset.file_path)
         target = body.target_column or dataset.target_column
-        columns, rows = predict_over_dataset(model.model_path, df, target, limit=limit)
+        columns, rows = predict_over_dataset(model.model_path, df, target, limit=limit, model_name=model.model_name)
 
         # A source is scored once; replace any earlier run so history/detail
         # reflect the latest model choice.
@@ -257,7 +257,7 @@ async def external_predict(
         raise HTTPException(status_code=400, detail="Model path not set")
 
     try:
-        results = predict(model.model_path, body.data)
+        results = predict(model.model_path, body.data, model_name=model.model_name)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -265,6 +265,49 @@ async def external_predict(
         {"input": r["input"], "prediction": r["prediction"], "probability": r.get("probability")}
         for r in results
     ]
+
+
+@router.post("/external/champion")
+async def external_predict_champion(
+    body: ChampionPredictRequest,
+    db: AsyncSession = Depends(get_db),
+    api_key: ApiKey = Depends(require_api_key),
+):
+    """Stable serving endpoint: always scores whichever model is currently
+    the project's champion (falling back to the best-ranked model if none is
+    explicitly marked). The URL and auth never change when you promote a new
+    champion — callers never need to track a model_id.
+    """
+    result = await db.execute(
+        select(ModelRecord)
+        .where(ModelRecord.project_id == api_key.project_id, ModelRecord.model_status == "champion")
+        .order_by(ModelRecord.leaderboard_rank.asc())
+    )
+    model = result.scalars().first()
+    if not model:
+        result = await db.execute(
+            select(ModelRecord)
+            .where(ModelRecord.project_id == api_key.project_id)
+            .order_by(ModelRecord.leaderboard_rank.asc())
+        )
+        model = result.scalars().first()
+    if not model or not model.model_path:
+        raise HTTPException(status_code=404, detail="No trained model available for this project")
+
+    try:
+        results = predict(model.model_path, body.data, model_name=model.model_name)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    return {
+        "model_id": str(model.id),
+        "model_name": model.model_name,
+        "is_champion": model.model_status == "champion",
+        "predictions": [
+            {"input": r["input"], "prediction": r["prediction"], "probability": r.get("probability")}
+            for r in results
+        ],
+    }
 
 
 @router.get("", response_model=list[PredictionResponse])

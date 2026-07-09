@@ -21,7 +21,12 @@ def load_predictor(model_path: str) -> TabularPredictor:
     return TabularPredictor.load(model_path)
 
 
-def predict(model_path: str, data: list[dict], X_background: pd.DataFrame | None = None) -> list[dict]:
+def predict(
+    model_path: str,
+    data: list[dict],
+    X_background: pd.DataFrame | None = None,
+    model_name: str | None = None,
+) -> list[dict]:
     predictor = load_predictor(model_path)
     df = pd.DataFrame(data)
     df = _drop_excluded(df, model_path)
@@ -32,12 +37,16 @@ def predict(model_path: str, data: list[dict], X_background: pd.DataFrame | None
     if imputers:
         df = transform_imputers(df, imputers)
 
-    predictions = predictor.predict(df)
+    # All models from one training run share a single AutoGluon predictor
+    # directory (it's one multi-model ensemble); without `model=`, predict()
+    # silently uses AutoGluon's own "best" pick regardless of which
+    # ModelRecord the caller actually asked for.
+    predictions = predictor.predict(df, model=model_name)
     probabilities = None
     # AutoGluon reports problem_type as "binary"/"multiclass" (not "classification").
     if predictor.problem_type in ("binary", "multiclass"):
         try:
-            probabilities = predictor.predict_proba(df)
+            probabilities = predictor.predict_proba(df, model=model_name)
         except Exception:
             probabilities = None
 
@@ -46,7 +55,7 @@ def predict(model_path: str, data: list[dict], X_background: pd.DataFrame | None
         try:
             import shap
             X_sample = X_background.sample(min(50, len(X_background)))
-            explainer = shap.Explainer(predictor.predict, X_sample)
+            explainer = shap.Explainer(lambda d: predictor.predict(d, model=model_name), X_sample)
             shap_vals = explainer(df)
             shap_values_list = []
             for i in range(len(df)):
@@ -93,12 +102,14 @@ def predict_over_dataset(
     df: pd.DataFrame,
     target_column: str | None = None,
     limit: int = 1000,
+    model_name: str | None = None,
 ) -> tuple[list, list[dict]]:
     """Run a saved model over a whole dataframe (a full uploaded data source).
 
     Drops the target column and any features excluded at training time,
     applies the model's persisted imputers, caps the number of rows scored,
-    and returns per-row input + prediction dicts.
+    and returns per-row input + prediction dicts. `model_name` selects a
+    specific ensemble member (see `predict()` for why this matters).
     """
     predictor = load_predictor(model_path)
 
@@ -111,11 +122,11 @@ def predict_over_dataset(
     if imputers:
         X = transform_imputers(X, imputers)
 
-    predictions = predictor.predict(X)
+    predictions = predictor.predict(X, model=model_name)
     probabilities = None
     if predictor.problem_type in ("binary", "multiclass"):
         try:
-            probabilities = predictor.predict_proba(X)
+            probabilities = predictor.predict_proba(X, model=model_name)
         except Exception:
             probabilities = None
 
@@ -129,13 +140,15 @@ def score_to_csv(
     target_column: str | None = None,
     chunk_size: int = 20000,
     progress_cb: Callable[[int, int], None] | None = None,
+    model_name: str | None = None,
 ) -> int:
     """Score a whole (possibly large) dataframe, streaming results to a CSV.
 
     Processes in chunks so memory stays bounded and progress can be reported via
     ``progress_cb(rows_done, total_rows)`` after each chunk. Appends the model's
     ``prediction`` column (plus ``proba_<class>`` columns for classification).
-    Returns the total number of rows scored.
+    Returns the total number of rows scored. `model_name` selects a specific
+    ensemble member (see `predict()` for why this matters).
     """
     predictor = load_predictor(model_path)
 
@@ -154,10 +167,10 @@ def score_to_csv(
     for start in range(0, total, chunk_size):
         chunk = X.iloc[start:start + chunk_size]
         out = chunk.copy()
-        out["prediction"] = predictor.predict(chunk).values
+        out["prediction"] = predictor.predict(chunk, model=model_name).values
         if is_classification:
             try:
-                proba = predictor.predict_proba(chunk)
+                proba = predictor.predict_proba(chunk, model=model_name)
                 for c in proba.columns:
                     out[f"proba_{c}"] = proba[c].values
             except Exception:

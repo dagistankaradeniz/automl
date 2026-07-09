@@ -17,6 +17,7 @@ from app.services.file_service import load_full_data
 from app.services.eda_service import run_eda
 from app.services.bias_service import run_bias_detection
 from app.services.training_service import prepare_data, run_training
+from app.services.timeseries_service import prepare_timeseries_data, run_timeseries_training
 from app.services.prediction_service import score_to_csv
 
 
@@ -210,6 +211,103 @@ def train_models_task(self, dataset_id: str, target: str, problem_type: str, tim
 
 
 @celery_app.task(bind=True, soft_time_limit=7200, time_limit=7800, acks_late=False, reject_on_worker_lost=False)
+def train_timeseries_task(self, dataset_id: str, target: str, timestamp_column: str,
+                          item_id_column: str | None, forecast_horizon: int, freq: str | None,
+                          time_limit: int, metric: str = "auto", presets: str = "medium_quality",
+                          notes: str | None = None, tags: list | None = None, version: str | None = None):
+    """Mirrors train_models_task but for the time-series flow (TimeSeriesPredictor
+    instead of TabularPredictor) — see that task's acks_late/reject_on_worker_lost
+    comment for why those are both False."""
+    buffer = max(300, time_limit // 2)
+    self.request.soft_time_limit = time_limit + buffer
+    self.request.time_limit = time_limit + buffer + 60
+
+    session = SyncSession()
+    try:
+        dataset = session.query(Dataset).filter(Dataset.id == uuid.UUID(dataset_id)).first()
+        if not dataset:
+            raise ValueError(f"Dataset {dataset_id} not found")
+
+        project_id = dataset.project_id
+        file_path = dataset.file_path
+        dataset.status = "processing"
+        dataset.error_message = None
+        dataset.training_progress = None
+        session.commit()
+        session.close()
+
+        df = load_full_data(file_path)
+        ts_df = prepare_timeseries_data(df, timestamp_column, item_id_column)
+
+        training_result = run_timeseries_training(
+            dataset_id, ts_df, target, time_limit, metric, presets, forecast_horizon, freq,
+        )
+        run_id = training_result.get("run_id", "")
+
+        dataset_model_dir = Path(settings.model_dir) / dataset_id
+        if dataset_model_dir.is_dir():
+            for old_run in dataset_model_dir.iterdir():
+                if old_run.is_dir() and old_run.name != run_id:
+                    shutil.rmtree(old_run, ignore_errors=True)
+
+        session = SyncSession()
+        session.query(ModelRecord).filter(ModelRecord.dataset_id == uuid.UUID(dataset_id)).delete()
+        for rank, model_data in enumerate(training_result["models"]):
+            model_record = ModelRecord(
+                project_id=project_id,
+                dataset_id=uuid.UUID(dataset_id),
+                model_name=model_data["model_name"],
+                model_path=str(Path(settings.model_dir) / dataset_id / run_id),
+                status=TrainingStatus.completed.value,
+                model_status=ModelStatus.candidate.value,
+                metrics=model_data["metrics"],
+                speed_metrics=model_data["speed_metrics"],
+                leaderboard_rank=rank + 1,
+                training_time_seconds=training_result["training_time_seconds"],
+                notes=notes,
+                tags=tags or [],
+                version=version,
+            )
+            session.add(model_record)
+
+        dataset = session.query(Dataset).filter(Dataset.id == uuid.UUID(dataset_id)).first()
+        if dataset:
+            dataset.target_column = target
+            dataset.problem_type = "timeseries"
+            dataset.timeseries_config = {
+                "timestamp_column": timestamp_column,
+                "item_id_column": item_id_column,
+                "forecast_horizon": forecast_horizon,
+                "freq": freq,
+            }
+            dataset.status = "ready"
+            dataset.error_message = None
+        session.commit()
+        return training_result
+    except Exception as e:
+        try:
+            session.rollback()
+        except Exception:
+            pass
+        try:
+            session = SyncSession()
+            dataset = session.query(Dataset).filter(Dataset.id == uuid.UUID(dataset_id)).first()
+            if dataset:
+                dataset.status = "failed"
+                dataset.error_message = str(e)
+                dataset.training_progress = None
+                session.commit()
+        except Exception:
+            pass
+        raise e
+    finally:
+        try:
+            session.close()
+        except Exception:
+            pass
+
+
+@celery_app.task(bind=True, soft_time_limit=7200, time_limit=7800, acks_late=False, reject_on_worker_lost=False)
 def batch_score_task(self, job_id: str):
     """Score an entire uploaded data source in the background, with progress.
 
@@ -262,7 +360,7 @@ def batch_score_task(self, job_id: str):
             job.processed_rows = done
             session.commit()
 
-        score_to_csv(model_path, df, out_path, target, chunk_size=20000, progress_cb=progress)
+        score_to_csv(model_path, df, out_path, target, chunk_size=20000, progress_cb=progress, model_name=model.model_name)
 
         job.result_path = out_path
         job.processed_rows = job.total_rows
