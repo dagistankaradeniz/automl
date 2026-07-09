@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useDropzone } from 'react-dropzone'
 import { projects, datasets } from '../api'
+import Dialog from '../components/Dialog'
 
 export default function ProjectDashboardPage() {
   const { projectId } = useParams()
@@ -10,6 +11,7 @@ export default function ProjectDashboardPage() {
   const [dsList, setDsList] = useState<any[]>([])
   const [uploading, setUploading] = useState(false)
   const [progress, setProgress] = useState(0)
+  const [uploadOpen, setUploadOpen] = useState(false)
 
   const load = async () => {
     if (!projectId) return
@@ -37,6 +39,7 @@ export default function ProjectDashboardPage() {
     try {
       await datasets.upload(projectId, files[0], setProgress)
       await load()
+      setUploadOpen(false)
     } catch {
       alert('Upload failed')
     }
@@ -76,6 +79,12 @@ export default function ProjectDashboardPage() {
           </div>
           {project.description && <p className="text-sm text-slate-500 dark:text-slate-400">{project.description}</p>}
         </div>
+        <button onClick={() => setUploadOpen(true)} className="btn-primary flex-shrink-0">
+          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+          </svg>
+          Upload Dataset
+        </button>
       </div>
 
       <div className="grid grid-cols-3 gap-4 mb-8">
@@ -91,47 +100,59 @@ export default function ProjectDashboardPage() {
         ))}
       </div>
 
-      <div
-        {...getRootProps()}
-        className={`relative rounded-xl border-2 border-dashed p-6 text-center cursor-pointer mb-8 transition-all duration-200 ${
-          uploading
-            ? 'border-brand-300 dark:border-brand-600'
-            : isDragActive
-              ? 'border-brand-500 bg-brand-50 dark:bg-brand-900/20'
-              : 'border-slate-200 dark:border-slate-700 hover:border-brand-300 dark:hover:border-brand-600 hover:bg-slate-50 dark:hover:bg-slate-800/30'
-        }`}
+      <Dialog
+        open={uploadOpen}
+        onClose={() => { if (!uploading) setUploadOpen(false) }}
+        title="Upload Dataset"
+        subtitle="CSV or Excel — drag & drop or click to browse"
+        icon={
+          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+          </svg>
+        }
       >
-        <input {...getInputProps()} />
-        {uploading ? (
-          <div className="max-w-md mx-auto">
-            <div className="flex items-center justify-between text-sm mb-2">
-              <span className="text-slate-600 dark:text-slate-400 font-medium">Uploading dataset...</span>
-              <span className="text-slate-500 dark:text-slate-400 tabular-nums">{progress}%</span>
+        <div
+          {...getRootProps()}
+          className={`relative rounded-xl border-2 border-dashed p-6 text-center cursor-pointer transition-all duration-200 ${
+            uploading
+              ? 'border-brand-300 dark:border-brand-600'
+              : isDragActive
+                ? 'border-brand-500 bg-brand-50 dark:bg-brand-900/20'
+                : 'border-slate-200 dark:border-slate-700 hover:border-brand-300 dark:hover:border-brand-600 hover:bg-slate-50 dark:hover:bg-slate-800/30'
+          }`}
+        >
+          <input {...getInputProps()} />
+          {uploading ? (
+            <div className="max-w-md mx-auto">
+              <div className="flex items-center justify-between text-sm mb-2">
+                <span className="text-slate-600 dark:text-slate-400 font-medium">Uploading dataset...</span>
+                <span className="text-slate-500 dark:text-slate-400 tabular-nums">{progress}%</span>
+              </div>
+              <div className="w-full bg-slate-100 dark:bg-slate-700 rounded-full h-2 overflow-hidden">
+                <div className="bg-brand-500 h-full rounded-full transition-all duration-300 ease-out" style={{ width: `${progress}%` }} />
+              </div>
             </div>
-            <div className="w-full bg-slate-100 dark:bg-slate-700 rounded-full h-2 overflow-hidden">
-              <div className="bg-brand-500 h-full rounded-full transition-all duration-300 ease-out" style={{ width: `${progress}%` }} />
+          ) : (
+            <div className="flex items-center justify-center gap-4">
+              <div className={`flex-shrink-0 w-10 h-10 rounded-lg flex items-center justify-center transition-colors ${
+                isDragActive ? 'bg-brand-100 dark:bg-brand-900/40 text-brand-600 dark:text-brand-400' : 'bg-slate-100 dark:bg-slate-700 text-slate-400'
+              }`}>
+                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+                </svg>
+              </div>
+              <div className="text-left">
+                <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                  {isDragActive ? 'Drop file to upload' : 'Upload a dataset'}
+                </p>
+                <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">
+                  {isDragActive ? 'CSV or Excel files' : 'CSV or Excel — drag & drop or click to browse'}
+                </p>
+              </div>
             </div>
-          </div>
-        ) : (
-          <div className="flex items-center justify-center gap-4">
-            <div className={`flex-shrink-0 w-10 h-10 rounded-lg flex items-center justify-center transition-colors ${
-              isDragActive ? 'bg-brand-100 dark:bg-brand-900/40 text-brand-600 dark:text-brand-400' : 'bg-slate-100 dark:bg-slate-700 text-slate-400'
-            }`}>
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
-              </svg>
-            </div>
-            <div className="text-left">
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                {isDragActive ? 'Drop file to upload' : 'Upload a dataset'}
-              </p>
-              <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">
-                {isDragActive ? 'CSV or Excel files' : 'CSV or Excel — drag & drop or click to browse'}
-              </p>
-            </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      </Dialog>
 
       {dsList.length > 0 && (
         <>
@@ -207,30 +228,6 @@ export default function ProjectDashboardPage() {
           <p className="text-sm text-slate-400 dark:text-slate-500">No datasets yet</p>
         </div>
       )}
-
-      <div className="mt-8 pt-8 border-t border-slate-200 dark:border-slate-700">
-        <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 mb-4 flex items-center gap-2">
-          <svg className="w-5 h-5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 010 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.02-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 010-.255c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281z" />
-            <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-          </svg>
-          Settings
-        </h2>
-        <div className="flex gap-3">
-          <button onClick={() => navigate(`/projects/${projectId}/api-keys`)} className="inline-flex items-center gap-2 text-sm font-medium px-4 py-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 transition-all shadow-sm">
-            <svg className="w-4 h-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 5.25a3 3 0 013 3m3 0a6 6 0 01-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1121.75 8.25z" />
-            </svg>
-            API Keys
-          </button>
-          <button onClick={() => navigate(`/projects/${projectId}/schedules`)} className="inline-flex items-center gap-2 text-sm font-medium px-4 py-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 transition-all shadow-sm">
-            <svg className="w-4 h-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            Scheduled Retraining
-          </button>
-        </div>
-      </div>
     </div>
   )
 }

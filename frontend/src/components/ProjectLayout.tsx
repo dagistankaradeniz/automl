@@ -104,7 +104,7 @@ export default function ProjectLayout() {
 
   return (
     <div className="h-screen flex flex-col bg-slate-50 dark:bg-slate-950">
-      <Header project={project} datasetStats={project ? datasetStats : null} />
+      <Header project={project} projectId={projectId} datasetStats={project ? datasetStats : null} />
 
       <div className="flex flex-1 overflow-hidden">
         <aside className="w-56 lg:w-64 flex-shrink-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 overflow-y-auto">
@@ -203,24 +203,6 @@ export default function ProjectLayout() {
                 <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 18L9 11.25l4.306 4.307a11.95 11.95 0 015.814-5.519l2.74-1.22m0 0l-5.94-2.28m5.94 2.28l-2.28 5.941" />
               </svg>,
               'Drift Monitoring'
-            )}
-
-            <div className="border-t border-slate-100 dark:border-slate-700 my-2" />
-
-            {navItem(
-              `/projects/${projectId}/api-keys`,
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 5.25a3 3 0 013 3m3 0a6 6 0 01-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1121.75 8.25z" />
-              </svg>,
-              'API Keys'
-            )}
-
-            {navItem(
-              `/projects/${projectId}/schedules`,
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>,
-              'Schedules'
             )}
           </nav>
         </aside>
