@@ -9,7 +9,12 @@ redis>=5.2.0
 pandas>=2.2.0
 numpy>=1.25.0,<2.1.4
 scikit-learn>=1.6.0
-autogluon>=1.2.0
+# Only the subpackages this app actually trains with — the umbrella
+# `autogluon` metapackage also pulls in autogluon.multimodal (fastai,
+# torchvision, spacy, nltk, pytesseract...), which is unused here and adds
+# roughly 1GB of dead weight to the image.
+autogluon.tabular[all]>=1.2.0
+autogluon.timeseries>=1.2.0
 evidently>=0.4.36
 python-multipart>=0.0.20
 openpyxl>=3.1.0

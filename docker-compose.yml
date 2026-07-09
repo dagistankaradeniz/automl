@@ -28,6 +28,7 @@ services:
       retries: 5
 
   backend:
+    image: automl-backend:latest
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -50,6 +51,7 @@ services:
         condition: service_healthy
 
   celery_worker:
+    image: automl-backend:latest
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -74,6 +76,7 @@ services:
         condition: service_healthy
 
   celery_beat:
+    image: automl-backend:latest
     build:
       context: ./backend
       dockerfile: Dockerfile
