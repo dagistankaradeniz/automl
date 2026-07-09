@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { useParams } from 'react-router-dom'
+import cronstrue from 'cronstrue'
 import { api, datasets } from '../api'
 import Dialog from '../components/Dialog'
 
@@ -32,6 +33,24 @@ export default function SchedulesPage() {
   }
 
   useEffect(() => { loadAll() }, [projectId])
+
+  const selectedDataset = dsList.find(d => d.id === form.dataset_id)
+
+  // Pre-fill the target column from the dataset's last-used target (if any)
+  // whenever the selected dataset changes, so the common case needs no typing.
+  useEffect(() => {
+    if (!selectedDataset) return
+    setForm(f => ({ ...f, target_column: selectedDataset.target_column || '' }))
+  }, [form.dataset_id])
+
+  const cronDescription = useMemo(() => {
+    if (!form.cron_expression.trim()) return null
+    try {
+      return { text: cronstrue.toString(form.cron_expression, { verbose: false }), valid: true }
+    } catch {
+      return { text: 'Invalid cron expression', valid: false }
+    }
+  }, [form.cron_expression])
 
   const handleCreate = async () => {
     if (!projectId || !form.dataset_id) return
@@ -77,7 +96,7 @@ export default function SchedulesPage() {
     <div>
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Scheduled Retraining</h1>
-        <button onClick={() => setShowCreate(true)} className="text-sm font-medium bg-gradient-to-r from-brand-600 to-purple-600 hover:from-brand-700 hover:to-purple-700 text-white px-4 py-2 rounded-lg transition-all shadow-sm">
+        <button onClick={() => setShowCreate(true)} className="text-sm font-medium bg-gradient-to-r from-brand-600 to-cyan-600 hover:from-brand-700 hover:to-cyan-700 text-white px-4 py-2 rounded-lg transition-all shadow-sm">
           Add Schedule
         </button>
       </div>
@@ -126,7 +145,7 @@ export default function SchedulesPage() {
         title="New Schedule"
         footer={<>
           <button onClick={() => setShowCreate(false)} className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-700 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors">Cancel</button>
-          <button onClick={handleCreate} disabled={creating || !form.dataset_id} className="px-4 py-2 text-sm font-medium text-white bg-gradient-to-r from-brand-600 to-purple-600 rounded-lg hover:from-brand-700 hover:to-purple-700 disabled:opacity-40 transition-all">
+          <button onClick={handleCreate} disabled={creating || !form.dataset_id} className="px-4 py-2 text-sm font-medium text-white bg-gradient-to-r from-brand-600 to-cyan-600 rounded-lg hover:from-brand-700 hover:to-cyan-700 disabled:opacity-40 transition-all">
             {creating ? 'Creating...' : 'Create'}
           </button>
         </>}
@@ -144,12 +163,32 @@ export default function SchedulesPage() {
               <div>
                 <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Cron Expression</label>
                 <input value={form.cron_expression} onChange={e => setForm(f => ({...f, cron_expression: e.target.value}))} placeholder="0 0 * * *" className="w-full border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 rounded-lg px-3 py-2 text-sm font-mono" />
+                {cronDescription && (
+                  <p className={`text-xs mt-1.5 flex items-center gap-1.5 ${cronDescription.valid ? 'text-brand-600 dark:text-brand-400' : 'text-red-500 dark:text-red-400'}`}>
+                    <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                      {cronDescription.valid
+                        ? <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+                        : <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />}
+                    </svg>
+                    {cronDescription.text}
+                  </p>
+                )}
                 <p className="text-xs text-slate-400 mt-1">Format: minute hour day month weekday</p>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Target Column</label>
-                  <input value={form.target_column} onChange={e => setForm(f => ({...f, target_column: e.target.value}))} className="w-full border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 rounded-lg px-3 py-2 text-sm" />
+                  <select
+                    value={form.target_column}
+                    onChange={e => setForm(f => ({...f, target_column: e.target.value}))}
+                    disabled={!selectedDataset}
+                    className="w-full border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 rounded-lg px-3 py-2 text-sm disabled:opacity-50"
+                  >
+                    <option value="">{selectedDataset ? 'Select...' : 'Select a dataset first'}</option>
+                    {Object.keys(selectedDataset?.columns_meta || {}).map((col: string) => (
+                      <option key={col} value={col}>{col}</option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Problem Type</label>
