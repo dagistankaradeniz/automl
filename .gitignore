@@ -17,3 +17,5 @@ venv/
 .DS_Store
 dataset/
 .claude/scheduled_tasks.lock
+FEATURE_ROADMAP.md
+USER_MANUAL_ADVANCED.md
