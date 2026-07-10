@@ -45,10 +45,10 @@ export default function Header({ project, projectId, datasetStats }: HeaderProps
 
   return (
     <header className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 flex-shrink-0 z-20">
-      <div className="flex items-center h-16 px-4 sm:px-6 gap-3 sm:gap-4">
+      <div className="flex items-center h-[72px] px-4 sm:px-6 gap-3 sm:gap-4">
         <Link to="/" className="flex items-center gap-2.5 flex-shrink-0 group">
-          <span className="brand-tile w-9 h-9 group-hover:scale-105 transition-transform">
-            <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+          <span className="brand-tile w-10 h-10 group-hover:scale-105 transition-transform">
+            <svg className="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
               <path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z" />
               <path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z" />
               <path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4" />
@@ -56,8 +56,8 @@ export default function Header({ project, projectId, datasetStats }: HeaderProps
             </svg>
           </span>
           <span className="hidden sm:flex flex-col leading-none">
-            <span className="text-[15px] font-bold text-slate-900 dark:text-slate-100 tracking-tight">Sight2Insight</span>
-            <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 mt-0.5">Automated EDA &amp; Predictive Leaderboard</span>
+            <span className="text-lg font-bold text-slate-900 dark:text-slate-100 tracking-tight">Sight2Insight</span>
+            <span className="text-xs font-medium text-slate-400 dark:text-slate-500 mt-0.5">Automated EDA &amp; Predictive Leaderboard</span>
           </span>
         </Link>
 
@@ -65,12 +65,12 @@ export default function Header({ project, projectId, datasetStats }: HeaderProps
           <>
             <div className="hidden md:block w-px h-8 bg-slate-200 dark:bg-slate-700 flex-shrink-0" />
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="hidden md:grid w-9 h-9 flex-shrink-0 place-items-center rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 text-xs font-bold tracking-wide">
+              <div className="hidden md:grid w-10 h-10 flex-shrink-0 place-items-center rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 text-xs font-bold tracking-wide">
                 {initials(project.name)}
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">{project.name}</span>
+                  <span className="text-base font-semibold text-slate-800 dark:text-slate-100 truncate">{project.name}</span>
                   <LibraryBadge library={project.automl_library} version={project.automl_library_version} />
                   {project.training_in_progress && (
                     <span className="badge-blue !px-2 !py-0.5 flex-shrink-0">
