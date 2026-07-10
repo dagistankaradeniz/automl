@@ -3,16 +3,40 @@
 [![License: PolyForm Strict 1.0.0](https://img.shields.io/badge/License-PolyForm%20Strict%201.0.0-blue.svg)](./LICENSE)
 
 A full-stack AutoML platform: upload tabular or time-series data, auto-train and
-compare models, serve predictions, and monitor drift — all from a web UI.
+compare models across five pluggable AutoML engines, serve predictions, and
+monitor drift — all from a web UI.
 
 Upload a CSV/Excel dataset → automated EDA with pre-training bias screening →
 train classification/regression models (or a forecasting model on time-series
-data) with [AutoGluon](https://auto.gluon.ai/) → compare them on a leaderboard
-(feature importance, SHAP, diagnostic plots, forecast charts, cohort/fairness
-analysis) → promote a champion and serve predictions (UI or a stable API-key
-endpoint that always tracks the current champion) → A/B compare a challenger
-against it → export a model (AutoGluon bundle, standalone Dockerfile, or
-best-effort ONNX) → schedule retraining → monitor data/target drift.
+data) with your choice of engine —
+[AutoGluon](https://auto.gluon.ai/), H2O AutoML, FLAML, TPOT, or PyCaret —
+→ compare them on a leaderboard (feature importance, SHAP, diagnostic plots,
+forecast charts, cohort/fairness analysis) → promote a champion and serve
+predictions (UI or a stable API-key endpoint that always tracks the current
+champion) → A/B compare a challenger against it → export a model (AutoGluon
+bundle, standalone Dockerfile, or best-effort ONNX) → schedule retraining →
+monitor data/target drift.
+
+## Screenshots
+
+<table>
+<tr>
+<td width="50%"><img src="images/create-project.png" alt="Create project dialog with AutoML engine picker"/><br/><sub><b>Pick your engine</b> — AutoGluon, H2O AutoML, FLAML, TPOT, or PyCaret, each tagged with what it supports (time series, ONNX, SHAP).</sub></td>
+<td width="50%"><img src="images/projects-dashboard.png" alt="Projects dashboard"/><br/><sub><b>Projects dashboard</b> — every project at a glance, with its engine, dataset, and last update.</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="images/project-overview.png" alt="Project overview"/><br/><sub><b>Project overview</b> — dataset stats and one-click jumps into EDA, training, and the model list.</sub></td>
+<td width="50%"><img src="images/eda-bias-report.png" alt="Automated EDA with bias report"/><br/><sub><b>Automated EDA</b> — missing-value checks, a pre-training bias/fairness report, and per-column profiling before you train anything.</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="images/training-configuration.png" alt="Training configuration dialog"/><br/><sub><b>Training configuration</b> — target, metric, preset, bias-field exclusion, and raw hyperparameter overrides for power users.</sub></td>
+<td width="50%"><img src="images/leaderboard.png" alt="Model leaderboard"/><br/><sub><b>Leaderboard</b> — every trained model ranked by score, with drill-ins for feature importance, SHAP, and diagnostics.</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="images/export-model.png" alt="Export model dialog"/><br/><sub><b>Export a model</b> — native AutoGluon bundle, standalone Dockerfile + serve.py, or best-effort ONNX.</sub></td>
+<td width="50%"><img src="images/predictions.png" alt="Predictions"/><br/><sub><b>Predictions</b> — instant preview predictions or full-file batch scoring against any trained model.</sub></td>
+</tr>
+</table>
 
 ## Docs
 
@@ -28,7 +52,7 @@ best-effort ONNX) → schedule retraining → monitor data/target drift.
 | Frontend | React 18 · TypeScript · Vite · Tailwind CSS |
 | Backend | FastAPI (async) · SQLAlchemy 2 · Pydantic |
 | Workers | Celery + Celery Beat (Redis broker) |
-| ML | AutoGluon (tabular + time series) · scikit-learn · SHAP · Evidently · ONNX |
+| ML | AutoGluon · H2O AutoML · FLAML · TPOT · PyCaret (pluggable engines, tabular + time series) · scikit-learn · SHAP · Evidently · ONNX |
 | Data | PostgreSQL 16 · Redis 7 |
 | Infra | Docker Compose · Alembic migrations |
 
