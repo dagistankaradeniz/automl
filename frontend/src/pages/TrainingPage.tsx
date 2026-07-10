@@ -1,13 +1,15 @@
 import { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { datasets, training, eda, timeseries as timeseriesApi } from '../api'
+import { datasets, training, eda, projects, timeseries as timeseriesApi } from '../api'
 import ActionStatus from '../components/ActionStatus'
 import type { ActionStatusType } from '../components/ActionStatus'
 import Dialog from '../components/Dialog'
+import LibraryBadge from '../components/LibraryBadge'
 
 export default function TrainingPage() {
   const { projectId, datasetId } = useParams()
   const navigate = useNavigate()
+  const [project, setProject] = useState<any>(null)
   const [ds, setDs] = useState<any>(null)
   const [dsLoading, setDsLoading] = useState(true)
   const [target, setTarget] = useState('')
@@ -31,6 +33,19 @@ export default function TrainingPage() {
   const [itemIdColumn, setItemIdColumn] = useState('')
   const [forecastHorizon, setForecastHorizon] = useState(7)
   const [freq, setFreq] = useState('')
+  const [supportsTimeseries, setSupportsTimeseries] = useState(true)
+
+  // The project's AutoML library (fixed) determines whether time-series is offered.
+  useEffect(() => {
+    if (!projectId) return
+    Promise.all([projects.get(projectId), projects.automlLibraries()])
+      .then(([p, libs]: [any, any]) => {
+        setProject(p)
+        const meta = (libs as any[]).find(l => l.id === p.automl_library)
+        setSupportsTimeseries(meta ? !!meta.supports_timeseries : true)
+      })
+      .catch(() => {})
+  }, [projectId])
 
   const hasActive = jobs.some(j => j.status === 'pending' || j.status === 'running') || ds?.status === 'processing'
 
@@ -255,7 +270,10 @@ export default function TrainingPage() {
     <div>
       <div className="flex items-start justify-between gap-4 mb-6">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100 mb-1">Model Training</h1>
+          <div className="flex items-center gap-2 mb-1">
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Model Training</h1>
+            <LibraryBadge library={project?.automl_library} version={project?.automl_library_version} />
+          </div>
           <p className="text-slate-500 dark:text-slate-400">{ds.filename}</p>
         </div>
         <button
@@ -335,7 +353,7 @@ export default function TrainingPage() {
               <option value="">Auto-detect</option>
               <option value="classification">Classification</option>
               <option value="regression">Regression</option>
-              <option value="timeseries">Time Series</option>
+              {supportsTimeseries && <option value="timeseries">Time Series</option>}
             </select>
           </div>
           {isTimeseries && (

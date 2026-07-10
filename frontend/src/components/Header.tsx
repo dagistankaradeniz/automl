@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTheme } from '../ThemeContext'
+import LibraryBadge from './LibraryBadge'
 
 interface HeaderProject {
   name: string
   training_in_progress?: boolean
+  automl_library?: string
+  automl_library_version?: string | null
 }
 
 interface DatasetStats {
@@ -68,6 +71,7 @@ export default function Header({ project, projectId, datasetStats }: HeaderProps
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">{project.name}</span>
+                  <LibraryBadge library={project.automl_library} version={project.automl_library_version} />
                   {project.training_in_progress && (
                     <span className="badge-blue !px-2 !py-0.5 flex-shrink-0">
                       <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />

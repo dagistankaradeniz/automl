@@ -1,0 +1,20 @@
+# PyCaret worker image. Pinned to python:3.11-slim (NOT 3.12, used by every
+# other image in this app) — PyCaret only supports Python 3.9-3.11 and raises
+# RuntimeError on import otherwise (confirmed against a live install).
+FROM python:3.11-slim
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    g++ \
+    libpq-dev \
+    libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements-pycaret.txt .
+RUN pip install --no-cache-dir -r requirements-pycaret.txt
+
+COPY . .
+
+CMD ["celery", "-A", "app.celery_worker", "worker", "--loglevel=info", "-Q", "pycaret", "--concurrency=1"]

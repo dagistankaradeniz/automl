@@ -1,9 +1,7 @@
 import uuid
 import shutil
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
-
-import pandas as pd
 
 from celery import signals
 
@@ -16,9 +14,13 @@ from app.models.db_models import (
 from app.services.file_service import load_full_data
 from app.services.eda_service import run_eda
 from app.services.bias_service import run_bias_detection
-from app.services.training_service import prepare_data, run_training
-from app.services.timeseries_service import prepare_timeseries_data, run_timeseries_training
-from app.services.prediction_service import score_to_csv
+from app.services.data_prep import prepare_data
+from app.services.automl.registry import get_backend, LIBRARY_QUEUES
+
+# NOTE: no AutoML library is imported at module scope. Backends are resolved
+# lazily via get_backend() only inside the task body, so this module (and every
+# worker/beat/API process that imports it) stays free of heavy ML deps — only
+# the correct per-library worker ever imports its adapter.
 
 
 STUCK_STATUSES = {"processing"}
@@ -105,12 +107,23 @@ def run_eda_task(self, dataset_id: str):
         session.close()
 
 
+# --------------------------------------------------------------------------- #
+# Generic RPC: run any backend method on this (library-specific) worker for the
+# API. Args are JSON-only (model_path/file_path/model_name/inline records); the
+# worker loads any dataset off the shared data volume itself.
+# --------------------------------------------------------------------------- #
+@celery_app.task(bind=True, soft_time_limit=1800, time_limit=1860)
+def automl_dispatch_task(self, library: str, method: str, kwargs: dict):
+    backend = get_backend(library)
+    return getattr(backend, method)(**kwargs)
+
+
 # acks_late=False + reject_on_worker_lost=False: if the worker is OOM-killed
 # (SIGKILL) mid-fit, the task must NOT be redelivered — otherwise it retries,
 # OOMs again, and loops forever with the dataset stuck in "processing". On worker
 # respawn, reset_stuck_datasets() marks the orphaned dataset "failed".
 @celery_app.task(bind=True, soft_time_limit=7200, time_limit=7800, acks_late=False, reject_on_worker_lost=False)
-def train_models_task(self, dataset_id: str, target: str, problem_type: str, time_limit: int,
+def train_models_task(self, library: str, dataset_id: str, target: str, problem_type: str, time_limit: int,
                       metric: str = "auto", presets: str = "medium_quality",
                       hyperparameters: dict | None = None,
                       notes: str | None = None, tags: list | None = None, version: str | None = None,
@@ -136,36 +149,43 @@ def train_models_task(self, dataset_id: str, target: str, problem_type: str, tim
         session.close()
 
         df = load_full_data(file_path)
-        # Apply the user's per-column missing-data handling (imputation/deletion)
-        # chosen on the EDA page. Deletion runs pre-split; imputation values are
-        # fit on the train split only (inside prepare_data) to avoid leakage.
-        train_df, val_df, test_df, _, _, _, ag_problem_type, imputers = prepare_data(
+        # Generic split + leakage-free imputation (fit on train only). Problem-
+        # type resolution is left to the backend adapter (library-internal).
+        train_df, val_df, test_df, imputers = prepare_data(
             df, target, problem_type, drop_missing_target=drop_missing_target,
             preprocessing_config=preprocessing_config, excluded_features=excluded_features,
         )
 
-        training_result = run_training(
-            dataset_id, train_df, val_df, test_df, target, ag_problem_type, time_limit, metric, presets,
+        backend = get_backend(library)
+        training_result = backend.run_training(
+            dataset_id, train_df, val_df, test_df, target, problem_type, time_limit, metric, presets,
             hyperparameters, imputers, excluded_features,
         )
         run_id = training_result.get("run_id", "")
 
-        # Reclaim disk from previous training runs of this dataset — their
-        # ModelRecords are about to be deleted, so the model files are orphaned.
+        # Reclaim disk from previous runs of this dataset (their ModelRecords are
+        # about to be replaced, orphaning their model files).
         dataset_model_dir = Path(settings.model_dir) / dataset_id
         if dataset_model_dir.is_dir():
             for old_run in dataset_model_dir.iterdir():
                 if old_run.is_dir() and old_run.name != run_id:
                     shutil.rmtree(old_run, ignore_errors=True)
 
+        # Default: one shared predictor directory for the whole run (AutoGluon's
+        # "one directory, model= selects a member" convention). A backend whose
+        # models can't share a directory (e.g. H2O — every model is its own
+        # saved artifact) sets its own "model_path" per entry in run_training's
+        # result to override this.
+        run_dir = str(Path(settings.model_dir) / dataset_id / run_id)
+
         session = SyncSession()
         session.query(ModelRecord).filter(ModelRecord.dataset_id == uuid.UUID(dataset_id)).delete()
         for rank, model_data in enumerate(training_result["models"]):
-            model_record = ModelRecord(
+            session.add(ModelRecord(
                 project_id=project_id,
                 dataset_id=uuid.UUID(dataset_id),
                 model_name=model_data["model_name"],
-                model_path=str(Path(settings.model_dir) / dataset_id / run_id),
+                model_path=model_data.get("model_path") or run_dir,
                 status=TrainingStatus.completed.value,
                 model_status=ModelStatus.candidate.value,
                 metrics=model_data["metrics"],
@@ -175,13 +195,14 @@ def train_models_task(self, dataset_id: str, target: str, problem_type: str, tim
                 notes=notes,
                 tags=tags or [],
                 version=version,
-            )
-            session.add(model_record)
+            ))
 
         dataset = session.query(Dataset).filter(Dataset.id == uuid.UUID(dataset_id)).first()
         if dataset:
             dataset.target_column = target
-            dataset.problem_type = ag_problem_type
+            # Keep the coarse choice ("classification"/"regression"); the library-
+            # resolved label (binary/multiclass) is fetched on demand via the adapter.
+            dataset.problem_type = problem_type
             dataset.status = "ready"
             dataset.error_message = None
             dataset.training_progress = None
@@ -211,13 +232,12 @@ def train_models_task(self, dataset_id: str, target: str, problem_type: str, tim
 
 
 @celery_app.task(bind=True, soft_time_limit=7200, time_limit=7800, acks_late=False, reject_on_worker_lost=False)
-def train_timeseries_task(self, dataset_id: str, target: str, timestamp_column: str,
+def train_timeseries_task(self, library: str, dataset_id: str, target: str, timestamp_column: str,
                           item_id_column: str | None, forecast_horizon: int, freq: str | None,
                           time_limit: int, metric: str = "auto", presets: str = "medium_quality",
                           notes: str | None = None, tags: list | None = None, version: str | None = None):
-    """Mirrors train_models_task but for the time-series flow (TimeSeriesPredictor
-    instead of TabularPredictor) — see that task's acks_late/reject_on_worker_lost
-    comment for why those are both False."""
+    """Mirrors train_models_task for the time-series flow — see that task's
+    acks_late/reject_on_worker_lost comment for why those are both False."""
     buffer = max(300, time_limit // 2)
     self.request.soft_time_limit = time_limit + buffer
     self.request.time_limit = time_limit + buffer + 60
@@ -237,10 +257,10 @@ def train_timeseries_task(self, dataset_id: str, target: str, timestamp_column: 
         session.close()
 
         df = load_full_data(file_path)
-        ts_df = prepare_timeseries_data(df, timestamp_column, item_id_column)
-
-        training_result = run_timeseries_training(
-            dataset_id, ts_df, target, time_limit, metric, presets, forecast_horizon, freq,
+        backend = get_backend(library)
+        training_result = backend.run_timeseries_training(
+            dataset_id, df, target, timestamp_column, item_id_column, forecast_horizon, freq,
+            time_limit, metric, presets,
         )
         run_id = training_result.get("run_id", "")
 
@@ -250,14 +270,21 @@ def train_timeseries_task(self, dataset_id: str, target: str, timestamp_column: 
                 if old_run.is_dir() and old_run.name != run_id:
                     shutil.rmtree(old_run, ignore_errors=True)
 
+        # Default: one shared predictor directory for the whole run (AutoGluon's
+        # "one directory, model= selects a member" convention). A backend whose
+        # models can't share a directory (e.g. H2O — every model is its own
+        # saved artifact) sets its own "model_path" per entry in run_training's
+        # result to override this.
+        run_dir = str(Path(settings.model_dir) / dataset_id / run_id)
+
         session = SyncSession()
         session.query(ModelRecord).filter(ModelRecord.dataset_id == uuid.UUID(dataset_id)).delete()
         for rank, model_data in enumerate(training_result["models"]):
-            model_record = ModelRecord(
+            session.add(ModelRecord(
                 project_id=project_id,
                 dataset_id=uuid.UUID(dataset_id),
                 model_name=model_data["model_name"],
-                model_path=str(Path(settings.model_dir) / dataset_id / run_id),
+                model_path=model_data.get("model_path") or run_dir,
                 status=TrainingStatus.completed.value,
                 model_status=ModelStatus.candidate.value,
                 metrics=model_data["metrics"],
@@ -267,8 +294,7 @@ def train_timeseries_task(self, dataset_id: str, target: str, timestamp_column: 
                 notes=notes,
                 tags=tags or [],
                 version=version,
-            )
-            session.add(model_record)
+            ))
 
         dataset = session.query(Dataset).filter(Dataset.id == uuid.UUID(dataset_id)).first()
         if dataset:
@@ -308,13 +334,11 @@ def train_timeseries_task(self, dataset_id: str, target: str, timestamp_column: 
 
 
 @celery_app.task(bind=True, soft_time_limit=7200, time_limit=7800, acks_late=False, reject_on_worker_lost=False)
-def batch_score_task(self, job_id: str):
+def batch_score_task(self, library: str, job_id: str):
     """Score an entire uploaded data source in the background, with progress.
 
     Results stream to a CSV on disk (not the DB), so this scales to large files.
-    ``processed_rows`` is committed after each chunk so the UI can show a live
-    progress bar. Like train_models_task, this must NOT be redelivered on worker
-    loss (acks_late=False) — a re-run would just restart a long scoring job.
+    Like train_models_task, this must NOT be redelivered on worker loss.
     """
     session = SyncSession()
     try:
@@ -344,6 +368,7 @@ def batch_score_task(self, job_id: str):
         model_path = model.model_path
         file_path = dataset.file_path
         target = job.target_column or dataset.target_column
+        model_name = model.model_name
         job.model_id = model.id
         job.model_name = model.model_name
         session.commit()
@@ -352,15 +377,15 @@ def batch_score_task(self, job_id: str):
         job.total_rows = len(df)
         session.commit()
 
-        # Group results by source dataset so they're reclaimed when the dataset
-        # (or its project) is deleted.
         out_path = str(Path(settings.batch_results_dir) / str(job.source_dataset_id) / f"{job_id}.csv")
 
         def progress(done: int, total: int):
             job.processed_rows = done
             session.commit()
 
-        score_to_csv(model_path, df, out_path, target, chunk_size=20000, progress_cb=progress, model_name=model.model_name)
+        backend = get_backend(library)
+        backend.score_to_csv(model_path, df, out_path, target, chunk_size=20000,
+                             progress_cb=progress, model_name=model_name)
 
         job.result_path = out_path
         job.processed_rows = job.total_rows
@@ -395,46 +420,43 @@ def _compute_next_run(cron_expression: str, base: datetime) -> datetime | None:
 
 @celery_app.task(name="app.tasks.check_schedules")
 def check_schedules():
-    """Celery Beat entrypoint: enqueue training for any schedule that is due.
-
-    Runs every minute. For each active schedule we track ``next_run_at``; when
-    that moment has passed we trigger training and roll the pointer forward to
-    the next cron occurrence.
-    """
+    """Celery Beat entrypoint (runs every minute): enqueue training for any
+    schedule that is due, routing to the project's AutoML-library queue."""
     now = datetime.utcnow()
     session = SyncSession()
     triggered = 0
     try:
         schedules = session.query(TrainingSchedule).filter(TrainingSchedule.active.is_(True)).all()
         for sched in schedules:
-            # Seed next_run_at on first evaluation so we never back-fire on a
-            # schedule that was just created.
             if sched.next_run_at is None:
                 sched.next_run_at = _compute_next_run(sched.cron_expression, now)
                 continue
-
             if sched.next_run_at > now:
                 continue
 
             target = sched.target_column or (sched.dataset.target_column if sched.dataset else None)
             problem_type = sched.problem_type or (sched.dataset.problem_type if sched.dataset else None)
             if not target or not problem_type:
-                # Nothing to train against yet; advance the pointer and skip.
                 sched.next_run_at = _compute_next_run(sched.cron_expression, now)
                 continue
 
-            train_models_task.delay(
-                str(sched.dataset_id),
-                target,
-                problem_type,
-                sched.time_limit or 3600,
-                "auto",
-                sched.presets or "medium_quality",
-                None,
-                f"Scheduled run ({sched.cron_expression})",
-                ["scheduled"],
-                None,
-                True,  # drop_missing_target: unattended run, can't prompt the user
+            library = (sched.project.automl_library if sched.project else None) or "autogluon"
+            train_models_task.apply_async(
+                args=[
+                    library,
+                    str(sched.dataset_id),
+                    target,
+                    problem_type,
+                    sched.time_limit or 3600,
+                    "auto",
+                    sched.presets or "medium_quality",
+                    None,
+                    f"Scheduled run ({sched.cron_expression})",
+                    ["scheduled"],
+                    None,
+                    True,  # drop_missing_target: unattended run, can't prompt the user
+                ],
+                queue=LIBRARY_QUEUES.get(library, library),
             )
             sched.last_run_at = now
             sched.next_run_at = _compute_next_run(sched.cron_expression, now)

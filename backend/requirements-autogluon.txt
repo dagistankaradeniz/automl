@@ -1,0 +1,19 @@
+# AutoGluon worker image = lean base + AutoGluon + its explainability/export deps.
+# Only this worker imports app.services.automl.autogluon_backend.
+-r requirements.txt
+
+# Only the subpackages this app trains with — the umbrella `autogluon`
+# metapackage also pulls in autogluon.multimodal (fastai, torchvision, spacy,
+# nltk, pytesseract...), which is unused here and adds ~1GB of dead weight.
+autogluon.tabular[all]>=1.2.0
+autogluon.timeseries>=1.2.0
+
+shap>=0.46.0
+matplotlib>=3.8.0
+
+# ONNX export (F11): AutoGluon's compile() only actually produces .onnx output
+# for RandomForest/ExtraTrees/NeuralNetTorch-family models when these are
+# installed — without them it silently no-ops instead of erroring.
+onnx>=1.17.0
+onnxruntime>=1.20.0
+skl2onnx>=1.18.0

@@ -1,7 +1,11 @@
 import numpy as np
 import pandas as pd
 
-from app.services.training_service import map_problem_type, prepare_data, resolve_metric
+from app.services.data_prep import prepare_data
+from app.services.automl.autogluon_backend import (
+    _map_problem_type as map_problem_type,
+    _resolve_metric as resolve_metric,
+)
 from app.services.preprocessing_service import (
     fit_imputers, apply_deletion, save_imputers, load_imputers, transform_imputers,
 )

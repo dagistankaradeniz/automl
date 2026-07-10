@@ -1,4 +1,22 @@
-version: "3.9"
+# Shared config for every backend-family service (API, beat, workers). All run
+# the same source tree + share the data volume + DB/broker; they differ only in
+# image (lean vs per-library) and command (which Celery queue they consume).
+x-backend-env: &backend-env
+  DATABASE_URL: postgresql+asyncpg://automl:automl_secret@postgres:5432/automl
+  REDIS_URL: redis://redis:6379/0
+  CELERY_BROKER_URL: redis://redis:6379/0
+  UPLOAD_DIR: /data/uploads
+  MODEL_DIR: /data/models
+
+x-backend-volumes: &backend-volumes
+  - ./backend:/app
+  - data:/data
+
+x-backend-depends: &backend-depends
+  postgres:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
 
 services:
   postgres:
@@ -27,54 +45,20 @@ services:
       timeout: 3s
       retries: 5
 
+  # Lean image: FastAPI API. No AutoML library installed.
   backend:
     image: automl-backend:latest
     build:
       context: ./backend
       dockerfile: Dockerfile
     env_file: ./backend/.env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://automl:automl_secret@postgres:5432/automl
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/0
-      UPLOAD_DIR: /data/uploads
-      MODEL_DIR: /data/models
-    volumes:
-      - ./backend:/app
-      - data:/data
+    environment: *backend-env
+    volumes: *backend-volumes
     ports:
       - "8000:8000"
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+    depends_on: *backend-depends
 
-  celery_worker:
-    image: automl-backend:latest
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    command: celery -A app.celery_worker worker --loglevel=info --concurrency=1 --max-tasks-per-child=1
-    # AutoGluon/Ray want /dev/shm sized to a healthy fraction of available RAM;
-    # Docker's 64MB default forces Ray's object store to fall back to disk.
-    shm_size: "2gb"
-    env_file: ./backend/.env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://automl:automl_secret@postgres:5432/automl
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/0
-      UPLOAD_DIR: /data/uploads
-      MODEL_DIR: /data/models
-    volumes:
-      - ./backend:/app
-      - data:/data
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-
+  # Lean image: Celery Beat (dispatches scheduled retraining; no ML deps).
   celery_beat:
     image: automl-backend:latest
     build:
@@ -82,20 +66,126 @@ services:
       dockerfile: Dockerfile
     command: celery -A app.celery_worker beat --loglevel=info
     env_file: ./backend/.env
+    environment: *backend-env
+    volumes: *backend-volumes
+    depends_on: *backend-depends
+
+  # Lean image: library-agnostic worker (dataset processing, EDA, schedule
+  # polling) on the "default" queue. No ML deps.
+  celery_default:
+    image: automl-backend:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: celery -A app.celery_worker worker --loglevel=info -Q default --concurrency=1
+    env_file: ./backend/.env
+    environment: *backend-env
+    volumes: *backend-volumes
+    depends_on: *backend-depends
+
+  # AutoGluon worker: all training/inference/explainability/export for
+  # AutoGluon projects, on the "autogluon" queue. Heavy image.
+  celery_worker_autogluon:
+    image: automl-worker-autogluon:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.autogluon
+    command: celery -A app.celery_worker worker --loglevel=info -Q autogluon --concurrency=1 --max-tasks-per-child=1
+    # AutoGluon/Ray want /dev/shm sized to a healthy fraction of available RAM;
+    # Docker's 64MB default forces Ray's object store to fall back to disk.
+    shm_size: "2gb"
+    env_file: ./backend/.env
+    environment: *backend-env
+    volumes: *backend-volumes
+    depends_on: *backend-depends
+
+  # Standalone H2O JVM server (client/server mode) — celery_worker_h2o
+  # connects to this over the network instead of embedding h2o.init() (avoids
+  # 5-15s JVM boot latency per task and keeps JVM heap independent of Celery's
+  # worker process lifecycle). No app source needed here, just the jar.
+  h2o:
+    image: automl-h2o-server:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.h2o-server
     environment:
-      DATABASE_URL: postgresql+asyncpg://automl:automl_secret@postgres:5432/automl
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/0
-      UPLOAD_DIR: /data/uploads
-      MODEL_DIR: /data/models
+      H2O_MAX_HEAP: "2g"
+    # H2O's save_model/load_model REST calls do file I/O on the SERVER's own
+    # filesystem, not the calling client's — the server needs the same
+    # /data/models path the worker uses, or every save/load 404s.
     volumes:
-      - ./backend:/app
       - data:/data
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:54321/3/Cloud')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+  # H2O worker: all training/inference/explainability for H2O projects, on
+  # the "h2o" queue. No JVM in this image — talks to the `h2o` service above.
+  celery_worker_h2o:
+    image: automl-worker-h2o:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.h2o
+    command: celery -A app.celery_worker worker --loglevel=info -Q h2o --concurrency=1
+    env_file: ./backend/.env
+    environment:
+      <<: *backend-env
+      H2O_HOST: h2o
+      H2O_PORT: "54321"
+    volumes: *backend-volumes
     depends_on:
-      postgres:
+      <<: *backend-depends
+      h2o:
         condition: service_healthy
-      redis:
-        condition: service_healthy
+
+  # FLAML worker: all training/inference/explainability for FLAML projects,
+  # on the "flaml" queue.
+  celery_worker_flaml:
+    image: automl-worker-flaml:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.flaml
+    command: celery -A app.celery_worker worker --loglevel=info -Q flaml --concurrency=1
+    env_file: ./backend/.env
+    environment: *backend-env
+    volumes: *backend-volumes
+    depends_on: *backend-depends
+
+  # TPOT worker: all training/inference/explainability for TPOT projects, on
+  # the "tpot" queue.
+  celery_worker_tpot:
+    image: automl-worker-tpot:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.tpot
+    # --pool=solo: TPOT's dask-distributed backend spawns its own child
+    # processes internally. Celery's default prefork pool runs each task in
+    # an already-daemonic child process, and Python forbids daemonic
+    # processes from spawning children of their own — confirmed by hitting
+    # exactly that AssertionError. solo avoids forking entirely.
+    command: celery -A app.celery_worker worker --loglevel=info -Q tpot --pool=solo
+    env_file: ./backend/.env
+    environment: *backend-env
+    volumes: *backend-volumes
+    depends_on: *backend-depends
+
+  # PyCaret worker: all training/inference/explainability for PyCaret
+  # projects, on the "pycaret" queue. Built on Python 3.11 (see
+  # Dockerfile.pycaret) — PyCaret doesn't support 3.12, unlike every other
+  # worker here, so it does NOT extend the shared lean requirements.txt.
+  celery_worker_pycaret:
+    image: automl-worker-pycaret:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.pycaret
+    command: celery -A app.celery_worker worker --loglevel=info -Q pycaret --concurrency=1
+    env_file: ./backend/.env
+    environment: *backend-env
+    volumes: *backend-volumes
+    depends_on: *backend-depends
 
   frontend:
     build:

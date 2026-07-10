@@ -1,18 +1,20 @@
-import uuid
-import os, shutil, json, tempfile
+import os, shutil
 from uuid import UUID
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database import get_db
-from app.models.db_models import Dataset, ModelRecord, TrainingStatus, Project
-from app.schemas.schemas import TrainRequest, ModelResponse, ModelUpdate, LeaderboardEntry, ChampionSelect, CompareRequest
+from app.database import get_db, SyncSession
+from app.models.db_models import Dataset, ModelRecord, Project
+from app.schemas.schemas import TrainRequest, ModelResponse, ModelUpdate, ChampionSelect, CompareRequest
 from app.tasks import train_models_task
 from app.config import settings
+from app.services.automl.registry import LIBRARY_QUEUES, library_meta
+from app.services.automl.dispatch import run_op, library_for_project, library_for_project_sync
 
 router = APIRouter(prefix="/api/training", tags=["training"])
 
@@ -24,24 +26,30 @@ async def start_training(body: TrainRequest, db: AsyncSession = Depends(get_db))
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
 
+    library = await library_for_project(dataset.project_id, db)
+
     dataset.target_column = body.target_column
     dataset.problem_type = body.problem_type
     dataset.status = "processing"
     dataset.error_message = None
     await db.commit()
 
-    train_models_task.delay(
-        str(body.dataset_id),
-        body.target_column,
-        body.problem_type,
-        body.time_limit or 3600,
-        body.metric or "auto",
-        body.presets or "medium_quality",
-        body.hyperparameters,
-        body.notes,
-        body.tags,
-        body.version,
-        body.drop_missing_target,
+    train_models_task.apply_async(
+        args=[
+            library,
+            str(body.dataset_id),
+            body.target_column,
+            body.problem_type,
+            body.time_limit or 3600,
+            body.metric or "auto",
+            body.presets or "medium_quality",
+            body.hyperparameters,
+            body.notes,
+            body.tags,
+            body.version,
+            body.drop_missing_target,
+        ],
+        queue=LIBRARY_QUEUES.get(library, library),
     )
 
     return {"message": "Training started", "dataset_id": str(body.dataset_id)}
@@ -75,6 +83,8 @@ async def update_model(model_id: UUID, body: ModelUpdate, db: AsyncSession = Dep
 
 @router.get("/models/{model_id}/download")
 async def download_model(model_id: UUID, db: AsyncSession = Depends(get_db)):
+    # Pure filesystem op — the API mounts the shared data volume, so this needs
+    # no ML library and doesn't dispatch to a worker.
     result = await db.execute(select(ModelRecord).where(ModelRecord.id == model_id))
     model = result.scalar_one_or_none()
     if not model:
@@ -83,7 +93,7 @@ async def download_model(model_id: UUID, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=400, detail="Model files not found on disk")
 
     zip_path = f"{model.model_path}.zip"
-    shutil.make_archive(model.model_path, 'zip', model.model_path)
+    shutil.make_archive(model.model_path, "zip", model.model_path)
 
     return FileResponse(
         zip_path,
@@ -92,102 +102,11 @@ async def download_model(model_id: UUID, db: AsyncSession = Depends(get_db)):
     )
 
 
-_SERVE_PY_TEMPLATE = '''"""Minimal FastAPI server for a model exported from Sight2Insight."""
-from fastapi import FastAPI
-from pydantic import BaseModel
-from autogluon.tabular import TabularPredictor
-
-MODEL_PATH = "/app/model"
-MODEL_NAME = {model_name!r}
-
-predictor = TabularPredictor.load(MODEL_PATH, require_version_match=False)
-
-app = FastAPI(title="{model_name} (exported)")
-
-
-class PredictRequest(BaseModel):
-    data: list[dict]
-
-
-@app.post("/predict")
-def predict(body: PredictRequest):
-    import pandas as pd
-    df = pd.DataFrame(body.data)
-    preds = predictor.predict(df, model=MODEL_NAME)
-    result = {{"predictions": preds.tolist()}}
-    if predictor.problem_type in ("binary", "multiclass"):
-        try:
-            proba = predictor.predict_proba(df, model=MODEL_NAME)
-            result["probabilities"] = proba.to_dict(orient="records")
-        except Exception:
-            pass
-    return result
-
-
-@app.get("/health")
-def health():
-    return {{"status": "ok", "model": MODEL_NAME}}
-'''
-
-_DOCKERFILE_TEMPLATE = """FROM python:3.12-slim
-WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends gcc g++ libpq-dev \\
-    && rm -rf /var/lib/apt/lists/*
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-COPY model/ /app/model/
-COPY serve.py /app/serve.py
-EXPOSE 8080
-CMD ["uvicorn", "serve:app", "--host", "0.0.0.0", "--port", "8080"]
-"""
-
-_REQUIREMENTS_TEMPLATE = "fastapi\nuvicorn[standard]\nautogluon.tabular\npandas\n"
-
-_DOCKER_README_TEMPLATE = """# {model_name} — standalone deployment bundle
-
-Exported from Sight2Insight. Contains the trained model plus a minimal
-FastAPI server (`serve.py`) that loads it and exposes `/predict`.
-
-## Build & run
-
-```bash
-docker build -t {safe_name}-serve .
-docker run -p 8080:8080 {safe_name}-serve
-```
-
-## Call it
-
-```bash
-curl -X POST http://localhost:8080/predict \\
-  -H "Content-Type: application/json" \\
-  -d '{{"data": [{{"feature1": 1, "feature2": "a"}}]}}'
-```
-
-Field names must match the columns this model was trained on.
-"""
-
-_ONNX_README_TEMPLATE = """# {model_name} — ONNX export
-
-Exported from Sight2Insight via AutoGluon's `.compile(compiler="onnx")`.
-
-AutoGluon only supports ONNX conversion for RandomForest, ExtraTrees, and
-NeuralNetTorch-family models — if you're reading this, `{model_name}` was one
-of those. Load `model.onnx` with any ONNX Runtime (onnxruntime, ONNX.js,
-etc.) — column order must match what the model was trained on.
-"""
-
-
-def _write_export_zip(bundle_dir: str, zip_base: str) -> str:
-    if os.path.isdir(bundle_dir):
-        shutil.rmtree(bundle_dir)
-    os.makedirs(bundle_dir)
-    return bundle_dir
-
-
 @router.get("/models/{model_id}/export/dockerfile")
 async def export_dockerfile(model_id: UUID, db: AsyncSession = Depends(get_db)):
-    """Standalone deployment bundle: the trained model + a minimal FastAPI
-    server + Dockerfile, so it can run outside this app entirely."""
+    """Standalone deployment bundle: the trained model + a minimal serving
+    app + Dockerfile. The model-dir copy and zip are pure filesystem (API
+    side); the library-specific serving code comes from the worker."""
     result = await db.execute(select(ModelRecord).where(ModelRecord.id == model_id))
     model = result.scalar_one_or_none()
     if not model:
@@ -195,20 +114,24 @@ async def export_dockerfile(model_id: UUID, db: AsyncSession = Depends(get_db)):
     if not model.model_path or not os.path.isdir(model.model_path):
         raise HTTPException(status_code=400, detail="Model files not found on disk")
 
+    library = await library_for_project(model.project_id, db)
+    files = await run_in_threadpool(
+        run_op, library, "serving_export_files",
+        {"model_name": model.model_name, "model_path": model.model_path},
+    )
+
     safe_name = model.model_name.replace("/", "_")
     export_dir = os.path.join(settings.model_dir, "_exports")
     os.makedirs(export_dir, exist_ok=True)
-    bundle_dir = _write_export_zip(os.path.join(export_dir, f"{model_id}_docker"), "")
+    bundle_dir = os.path.join(export_dir, f"{model_id}_docker")
+    if os.path.isdir(bundle_dir):
+        shutil.rmtree(bundle_dir)
+    os.makedirs(bundle_dir)
 
     shutil.copytree(model.model_path, os.path.join(bundle_dir, "model"))
-    with open(os.path.join(bundle_dir, "serve.py"), "w") as f:
-        f.write(_SERVE_PY_TEMPLATE.format(model_name=model.model_name))
-    with open(os.path.join(bundle_dir, "Dockerfile"), "w") as f:
-        f.write(_DOCKERFILE_TEMPLATE)
-    with open(os.path.join(bundle_dir, "requirements.txt"), "w") as f:
-        f.write(_REQUIREMENTS_TEMPLATE)
-    with open(os.path.join(bundle_dir, "README.md"), "w") as f:
-        f.write(_DOCKER_README_TEMPLATE.format(model_name=model.model_name, safe_name=safe_name.lower()))
+    for fname, content in files.items():
+        with open(os.path.join(bundle_dir, fname), "w") as f:
+            f.write(content)
 
     zip_base = os.path.join(export_dir, f"{model_id}_docker_export")
     shutil.make_archive(zip_base, "zip", bundle_dir)
@@ -222,67 +145,36 @@ async def export_dockerfile(model_id: UUID, db: AsyncSession = Depends(get_db)):
 
 @router.get("/models/{model_id}/export/onnx")
 def export_onnx(model_id: UUID):
-    """Best-effort ONNX export. AutoGluon only actually converts a subset of
-    model types (RandomForest, ExtraTrees, NeuralNetTorch) — it silently
-    no-ops for everything else rather than raising, so this checks for real
-    .onnx output on disk and returns a clear error if none was produced."""
-    # Sync handler: offloaded to a threadpool (blocking AutoGluon compile).
-    from app.database import SyncSession
-    from autogluon.tabular import TabularPredictor
-
+    """Best-effort ONNX export. The worker compiles + writes .onnx files into a
+    shared-volume dir (raising a clear error if the model type is unsupported);
+    the API zips them."""
     session = SyncSession()
     try:
         model = session.query(ModelRecord).filter(ModelRecord.id == model_id).first()
         if not model or not model.model_path or not os.path.isdir(model.model_path):
             raise HTTPException(status_code=404, detail="Model not found")
 
-        predictor = TabularPredictor.load(model.model_path)
-        model_name = model.model_name
-        if model_name not in predictor.model_names():
-            raise HTTPException(status_code=400, detail=f"'{model_name}' is not a model in this training run")
-
-        try:
-            predictor.compile(
-                models=[model_name],
-                with_ancestors=False,
-                compiler_configs={model_name: {"compiler": "onnx"}},
-            )
-        except Exception:
-            pass  # AutoGluon usually no-ops rather than raising; the check below is authoritative.
-
-        onnx_files = list(Path(model.model_path, "models", model_name).rglob("*.onnx"))
-        if not onnx_files:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"ONNX export isn't supported for '{model_name}'. AutoGluon only converts "
-                    "RandomForest, ExtraTrees, and NeuralNetTorch models to ONNX — tree-boosting "
-                    "models (CatBoost/LightGBM/XGBoost) and ensembles (WeightedEnsemble) aren't "
-                    "supported. Try the Dockerfile or AutoGluon bundle export instead."
-                ),
-            )
-
-        safe_name = model_name.replace("/", "_")
+        library = library_for_project_sync(model.project_id, session)
         export_dir = os.path.join(settings.model_dir, "_exports")
-        os.makedirs(export_dir, exist_ok=True)
-        bundle_dir = _write_export_zip(os.path.join(export_dir, f"{model_id}_onnx"), "")
-        for f in onnx_files:
-            shutil.copy(f, bundle_dir)
-        with open(os.path.join(bundle_dir, "README.md"), "w") as f:
-            f.write(_ONNX_README_TEMPLATE.format(model_name=model_name))
+        out_dir = os.path.join(export_dir, f"{model_id}_onnx")
+        if os.path.isdir(out_dir):
+            shutil.rmtree(out_dir)
+        os.makedirs(out_dir, exist_ok=True)
 
+        run_op(library, "export_onnx", {
+            "model_path": model.model_path,
+            "model_name": model.model_name,
+            "out_dir": out_dir,
+        })
+
+        safe_name = model.model_name.replace("/", "_")
         zip_base = os.path.join(export_dir, f"{model_id}_onnx_export")
-        shutil.make_archive(zip_base, "zip", bundle_dir)
-
+        shutil.make_archive(zip_base, "zip", out_dir)
         return FileResponse(
             f"{zip_base}.zip",
             media_type="application/zip",
             filename=f"{safe_name}_onnx_export.zip",
         )
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
     finally:
         session.close()
 
@@ -296,10 +188,10 @@ async def get_leaderboard(project_id: UUID, db: AsyncSession = Depends(get_db)):
     )
     models = result.scalars().all()
 
-    # Feature-importance/SHAP/cohort/compare/ONNX-export all assume a
-    # TabularPredictor — the frontend needs to know which rows are
-    # time-series models (a different predictor class) so it can hide those
-    # actions instead of letting them 500.
+    # The frontend gates per-row actions (SHAP/cohort/compare/forecast/ONNX) on
+    # what this project's library + this model's type actually support.
+    library = await library_for_project(project_id, db)
+    meta = library_meta(library) or {}
     ds_result = await db.execute(
         select(Dataset.id, Dataset.problem_type).where(Dataset.project_id == project_id)
     )
@@ -321,305 +213,85 @@ async def get_leaderboard(project_id: UUID, db: AsyncSession = Depends(get_db)):
             "tags": m.tags,
             "version": m.version,
             "is_timeseries": m.dataset_id in ts_dataset_ids,
+            "library": library,
+            "supports_shap": bool(meta.get("supports_shap")),
+            "supports_onnx": bool(meta.get("supports_onnx")),
         })
     return result_list
 
 
+def _model_and_dataset(session, model_id):
+    model = session.query(ModelRecord).filter(ModelRecord.id == model_id).first()
+    if not model or not model.model_path:
+        raise HTTPException(status_code=404, detail="Model not found")
+    dataset = session.query(Dataset).filter(Dataset.id == model.dataset_id).first()
+    if not dataset:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    return model, dataset
+
+
 @router.get("/leaderboard/{project_id}/feature-importance/{model_id}")
 def get_feature_importance(project_id: UUID, model_id: UUID):
-    # Sync handler: FastAPI runs it in a threadpool so the heavy, blocking
-    # AutoGluon load + inference below never stalls the async event loop.
-    from app.database import SyncSession
     session = SyncSession()
     try:
-        model = session.query(ModelRecord).filter(ModelRecord.id == model_id).first()
-        if not model or not model.model_path:
-            raise HTTPException(status_code=404, detail="Model not found")
-
-        from autogluon.tabular import TabularPredictor
-        import pandas as pd
-        import numpy as np
-
-        predictor = TabularPredictor.load(model.model_path)
-        if not predictor._learner.is_fit:
-            raise HTTPException(status_code=400, detail="Model learner not fit")
-
-        from app.services.file_service import load_full_data
-        dataset = session.query(Dataset).filter(Dataset.id == model.dataset_id).first()
-        if not dataset:
-            raise HTTPException(status_code=404, detail="Dataset not found")
-
-        df = load_full_data(dataset.file_path)
-        target = dataset.target_column
-        # feature_importance() computes *permutation* importance, so it needs the
-        # label column present to score against — pass the full frame, not X.
-        # Rows with a missing target would break scoring, so drop them first.
-        if target and target in df.columns:
-            df = df[df[target].notna()]
-        if df.empty:
-            raise HTTPException(status_code=400, detail="No rows with a valid target to compute importance")
-
-        importances = predictor.feature_importance(df, silent=True, time_limit=120)
-        features = []
-        for _, row in importances.iterrows():
-            features.append({
-                "feature": row.name,
-                "importance": float(row["importance"]) if not pd.isna(row["importance"]) else 0,
-                "stddev": float(row["stddev"]) if not pd.isna(row["stddev"]) else 0,
-                "p_value": float(row["p_value"]) if "p_value" in row and not pd.isna(row["p_value"]) else None,
-            })
-        features.sort(key=lambda f: abs(f["importance"]), reverse=True)
-        return {"features": features[:50]}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        model, dataset = _model_and_dataset(session, model_id)
+        library = library_for_project_sync(model.project_id, session)
+        return run_op(library, "feature_importance", {
+            "model_path": model.model_path,
+            "file_path": dataset.file_path,
+            "target": dataset.target_column,
+            "model_name": model.model_name,
+        })
     finally:
         session.close()
 
 
 @router.get("/leaderboard/{project_id}/visualizations/{model_id}")
 def get_model_visualizations(project_id: UUID, model_id: UUID):
-    # Sync handler: offloaded to a threadpool (heavy matplotlib + inference).
-    from app.database import SyncSession
-    import base64, io
     session = SyncSession()
     try:
-        model = session.query(ModelRecord).filter(ModelRecord.id == model_id).first()
-        if not model or not model.model_path:
-            raise HTTPException(status_code=404, detail="Model not found")
-
-        from autogluon.tabular import TabularPredictor
-        import pandas as pd
-        import numpy as np
-        import matplotlib
-        matplotlib.use('Agg')
-        import matplotlib.pyplot as plt
-
-        predictor = TabularPredictor.load(model.model_path)
-
-        from app.services.file_service import load_full_data
-        dataset = session.query(Dataset).filter(Dataset.id == model.dataset_id).first()
-        if not dataset:
-            raise HTTPException(status_code=404, detail="Dataset not found")
-
-        df = load_full_data(dataset.file_path)
-        target = dataset.target_column
-        if not target or target not in df.columns:
-            raise HTTPException(status_code=400, detail="Target column not found")
-
-        y_true = df[target]
-        y_pred = predictor.predict(df.drop(columns=[target]))
-        proba = None
-        try:
-            proba = predictor.predict_proba(df.drop(columns=[target]))
-        except Exception:
-            pass
-
-        plots = {}
-
-        from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, roc_curve, auc
-        unique_labels = sorted(y_true.unique())
-        if len(unique_labels) <= 10:
-            fig, ax = plt.subplots(figsize=(6, 5))
-            cm = confusion_matrix(y_true, y_pred, labels=unique_labels)
-            disp = ConfusionMatrixDisplay(confusion_matrix=cm, display_labels=[str(l) for l in unique_labels])
-            disp.plot(ax=ax, cmap='Blues')
-            ax.set_title("Confusion Matrix")
-            buf = io.BytesIO()
-            fig.savefig(buf, format='png', bbox_inches='tight')
-            plots['confusion_matrix'] = base64.b64encode(buf.getvalue()).decode()
-            plt.close(fig)
-
-            if proba is not None and len(unique_labels) == 2:
-                fig, ax = plt.subplots(figsize=(6, 5))
-                pos_col = [c for c in proba.columns if c != unique_labels[0]][0]
-                fpr, tpr, _ = roc_curve(y_true == unique_labels[1], proba[pos_col])
-                roc_auc = auc(fpr, tpr)
-                ax.plot(fpr, tpr, label=f'AUC = {roc_auc:.3f}')
-                ax.plot([0, 1], [0, 1], 'k--')
-                ax.set_xlabel("False Positive Rate")
-                ax.set_ylabel("True Positive Rate")
-                ax.set_title("ROC Curve")
-                ax.legend()
-                buf = io.BytesIO()
-                fig.savefig(buf, format='png', bbox_inches='tight')
-                plots['roc_curve'] = base64.b64encode(buf.getvalue()).decode()
-                plt.close(fig)
-
-        if target and pd.api.types.is_numeric_dtype(df[target]):
-            fig, ax = plt.subplots(figsize=(6, 4))
-            residuals = y_true.astype(float) - y_pred.astype(float)
-            ax.scatter(y_pred.astype(float), residuals, alpha=0.3)
-            ax.axhline(y=0, color='r', linestyle='--')
-            ax.set_xlabel("Predicted")
-            ax.set_ylabel("Residuals")
-            ax.set_title("Residual Plot")
-            buf = io.BytesIO()
-            fig.savefig(buf, format='png', bbox_inches='tight')
-            plots['residual_plot'] = base64.b64encode(buf.getvalue()).decode()
-            plt.close(fig)
-
-        return {"plots": plots}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        model, dataset = _model_and_dataset(session, model_id)
+        library = library_for_project_sync(model.project_id, session)
+        return run_op(library, "visualizations", {
+            "model_path": model.model_path,
+            "file_path": dataset.file_path,
+            "target": dataset.target_column,
+            "model_name": model.model_name,
+        })
     finally:
         session.close()
 
 
 @router.get("/leaderboard/{project_id}/cohort-analysis/{model_id}")
 def get_cohort_analysis(project_id: UUID, model_id: UUID):
-    """Slice this model's actual performance (accuracy/MAE) by each
-    low-cardinality column in its training dataset, flagging subgroups that
-    perform meaningfully worse than the overall average. Complements
-    bias_service.run_bias_detection (which screens raw data pre-training) by
-    checking what the trained model actually does."""
-    # Sync handler: offloaded to a threadpool (blocking AutoGluon inference).
-    from app.database import SyncSession
-    from app.services.file_service import load_full_data
-    from app.services.prediction_service import predict_over_dataset
-    from app.services.preprocessing_service import load_excluded_features
-    from app.services.bias_service import run_cohort_analysis
-
     session = SyncSession()
     try:
-        model = session.query(ModelRecord).filter(ModelRecord.id == model_id).first()
-        if not model or not model.model_path:
-            raise HTTPException(status_code=404, detail="Model not found")
-
-        dataset = session.query(Dataset).filter(Dataset.id == model.dataset_id).first()
-        if not dataset:
-            raise HTTPException(status_code=404, detail="Dataset not found")
-        target = dataset.target_column
-        if not target:
+        model, dataset = _model_and_dataset(session, model_id)
+        if not dataset.target_column:
             raise HTTPException(status_code=400, detail="Dataset has no target column")
-
-        df = load_full_data(dataset.file_path)
-        if target not in df.columns:
-            raise HTTPException(status_code=400, detail="Target column not found in dataset")
-        df = df[df[target].notna()].reset_index(drop=True)
-        if df.empty:
-            raise HTTPException(status_code=400, detail="No rows with a valid target to analyze")
-
-        max_rows = 10000
-        df_used = df.head(max_rows)
-
-        _, rows = predict_over_dataset(model.model_path, df_used, target_column=target, limit=max_rows, model_name=model.model_name)
-        y_pred = [r["prediction"] for r in rows]
-
-        # Ask AutoGluon directly rather than trusting dataset.problem_type —
-        # that field can hold either the coarse "classification"/"regression"
-        # the user picked or AutoGluon's internal "binary"/"multiclass" label
-        # depending on when the model was trained.
-        from autogluon.tabular import TabularPredictor
-        problem_type = TabularPredictor.load(model.model_path).problem_type
-        excluded = load_excluded_features(model.model_path)
-
-        return run_cohort_analysis(df_used, target, y_pred, problem_type, exclude=excluded)
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        library = library_for_project_sync(model.project_id, session)
+        return run_op(library, "cohort_analysis", {
+            "model_path": model.model_path,
+            "file_path": dataset.file_path,
+            "target": dataset.target_column,
+            "model_name": model.model_name,
+        })
     finally:
         session.close()
 
 
 @router.get("/leaderboard/{project_id}/shap/{model_id}")
 def get_shap_values(project_id: UUID, model_id: UUID):
-    # Sync handler: offloaded to a threadpool (heavy SHAP computation).
-    from app.database import SyncSession
     session = SyncSession()
     try:
-        model = session.query(ModelRecord).filter(ModelRecord.id == model_id).first()
-        if not model or not model.model_path:
-            raise HTTPException(status_code=404, detail="Model not found")
-
-        from autogluon.tabular import TabularPredictor
-        import pandas as pd
-        import numpy as np
-        import shap
-
-        predictor = TabularPredictor.load(model.model_path)
-
-        from app.services.file_service import load_full_data
-        dataset = session.query(Dataset).filter(Dataset.id == model.dataset_id).first()
-        if not dataset:
-            raise HTTPException(status_code=404, detail="Dataset not found")
-
-        df = load_full_data(dataset.file_path).head(200)
-        target = dataset.target_column
-
-        if target and target in df.columns:
-            X_raw = df.drop(columns=[target])
-        else:
-            X_raw = df
-
-        X_preprocessed = predictor._learner.transform_features(X_raw)
-        X_sample = X_preprocessed.head(min(50, len(X_preprocessed)))
-        features_list = list(X_sample.columns)
-
-        shap_values = None
-
-        model_names = [m for m in predictor._trainer.get_model_names() if 'Ensemble' not in m]
-        for mname in model_names:
-            try:
-                ag_model = predictor._trainer.load_model(mname)
-                if hasattr(ag_model, 'model') and hasattr(ag_model.model, 'predict'):
-                    explainer = shap.TreeExplainer(ag_model.model, feature_names=features_list)
-                    shap_values = explainer(X_sample)
-                    break
-            except Exception:
-                continue
-
-        if shap_values is None:
-            try:
-                if predictor.problem_type == "regression":
-                    pred_fn = predictor.predict
-                elif predictor.problem_type == "binary":
-                    pred_fn = lambda X: predictor.predict_proba(X).iloc[:, 1]
-                else:
-                    pred_fn = lambda X: predictor.predict_proba(X).values
-                n_evals = min(20 * len(features_list) + 1, 300)
-                explainer = shap.PermutationExplainer(pred_fn, X_sample, max_evals=n_evals)
-                shap_values = explainer(X_sample, max_evals=n_evals)
-            except Exception as e:
-                raise HTTPException(status_code=500, detail=f"SHAP failed: {str(e)}")
-
-        samples = []
-        for i in range(min(10, len(X_sample))):
-            sample_vals = {}
-            for j, f in enumerate(features_list):
-                sv = float(shap_values.values[i, j])
-                sample_vals[f] = 0.0 if np.isnan(sv) or np.isinf(sv) else sv
-            bv = float(shap_values.base_values[i]) if hasattr(shap_values, 'base_values') and shap_values.base_values is not None else 0.0
-            bv = 0.0 if np.isnan(bv) or np.isinf(bv) else bv
-            pred = float(predictor.predict(X_raw.iloc[[i]]).iloc[0])
-            pred = 0.0 if np.isnan(pred) or np.isinf(pred) else pred
-            feat_dict = {}
-            for k, v in X_sample.iloc[i].items():
-                fv = v.item() if hasattr(v, 'item') else v
-                fv = float(fv) if not isinstance(fv, (str, int, float, type(None))) else fv
-                if isinstance(fv, float) and (np.isnan(fv) or np.isinf(fv)):
-                    fv = 0.0
-                feat_dict[k] = fv
-            samples.append({
-                "features": feat_dict,
-                "shap_values": sample_vals,
-                "base_value": bv,
-                "prediction": pred,
-            })
-
-        mean_shap = {}
-        for j, f in enumerate(features_list):
-            vals = [float(v) for v in shap_values.values[:, j]]
-            mav = float(np.mean(np.abs(vals)))
-            mean_shap[f] = 0.0 if np.isnan(mav) or np.isinf(mav) else mav
-
-        return {
-            "features": features_list,
-            "mean_abs_shap": [{"feature": k, "value": v} for k, v in sorted(mean_shap.items(), key=lambda x: abs(x[1]), reverse=True)[:30]],
-            "samples": samples,
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        model, dataset = _model_and_dataset(session, model_id)
+        library = library_for_project_sync(model.project_id, session)
+        return run_op(library, "shap_values", {
+            "model_path": model.model_path,
+            "file_path": dataset.file_path,
+            "target": dataset.target_column,
+            "model_name": model.model_name,
+        })
     finally:
         session.close()
 
@@ -686,10 +358,7 @@ async def select_champion(body: ChampionSelect, db: AsyncSession = Depends(get_d
     all_models = all_result.scalars().all()
 
     for m in all_models:
-        if m.id in body.model_ids:
-            m.model_status = "champion"
-        else:
-            m.model_status = "candidate"
+        m.model_status = "champion" if m.id in body.model_ids else "candidate"
     await db.commit()
 
     return {"message": f"{len(body.model_ids)} model(s) set as champion"}
@@ -698,17 +367,7 @@ async def select_champion(body: ChampionSelect, db: AsyncSession = Depends(get_d
 @router.post("/compare")
 def compare_models(body: CompareRequest):
     """A/B evaluation: score the challenger against the current champion (or
-    the best-ranked model, if none is set) on the same labeled dataset, using
-    real predictions vs. ground truth — not just their original leaderboard
-    scores, which may have been computed on different test splits."""
-    # Sync handler: offloaded to a threadpool (blocking AutoGluon inference,
-    # run twice — once per model).
-    from app.database import SyncSession
-    from autogluon.tabular import TabularPredictor
-    from app.services.file_service import load_full_data
-    from app.services.prediction_service import predict_over_dataset
-    from app.services.bias_service import compute_prediction_metric
-
+    best-ranked model, if none is set) on the same labeled dataset."""
     session = SyncSession()
     try:
         challenger = session.query(ModelRecord).filter(ModelRecord.id == body.challenger_model_id).first()
@@ -740,41 +399,18 @@ def compare_models(body: CompareRequest):
         if not target:
             raise HTTPException(status_code=400, detail="Target column required to compute metrics")
 
-        df = load_full_data(dataset.file_path)
-        if target not in df.columns:
-            raise HTTPException(status_code=400, detail="Target column not found in dataset")
-        df = df[df[target].notna()].reset_index(drop=True).head(10000)
-        if df.empty:
-            raise HTTPException(status_code=400, detail="No rows with a valid target to evaluate on")
-
-        def score(model: ModelRecord) -> dict:
-            _, rows = predict_over_dataset(model.model_path, df, target_column=target, limit=len(df), model_name=model.model_name)
-            y_pred = [r["prediction"] for r in rows]
-            problem_type = TabularPredictor.load(model.model_path).problem_type
-            metric = compute_prediction_metric(df[target], y_pred, problem_type)
-            return {"model_id": str(model.id), "model_name": model.model_name, **metric}
-
-        champion_result = score(champion)
-        challenger_result = score(challenger)
-
-        gib = champion_result["greater_is_better"]
-        if champion_result["value"] == challenger_result["value"]:
-            winner = "tie"
-        elif (challenger_result["value"] > champion_result["value"]) == gib:
-            winner = "challenger"
-        else:
-            winner = "champion"
-
-        return {
-            "champion": champion_result,
-            "challenger": challenger_result,
-            "winner": winner,
-            "delta": round(challenger_result["value"] - champion_result["value"], 4),
-            "dataset_used": dataset.filename,
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        library = library_for_project_sync(challenger.project_id, session)
+        result = run_op(library, "compare", {
+            "champion_path": champion.model_path,
+            "champion_name": champion.model_name,
+            "challenger_path": challenger.model_path,
+            "challenger_name": challenger.model_name,
+            "file_path": dataset.file_path,
+            "target": target,
+            "champion_id": str(champion.id),
+            "challenger_id": str(challenger.id),
+        })
+        result["dataset_used"] = dataset.filename
+        return result
     finally:
         session.close()

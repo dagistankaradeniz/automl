@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from typing import Any
 from uuid import UUID
 from datetime import datetime
@@ -7,12 +7,34 @@ from datetime import datetime
 class ProjectCreate(BaseModel):
     name: str
     description: str | None = None
+    # Required, immutable after creation. Must be an available library in the
+    # registry catalog (rejected otherwise).
+    automl_library: str = "autogluon"
+
+    @field_validator("automl_library")
+    @classmethod
+    def _validate_library(cls, v: str) -> str:
+        from app.services.automl.registry import is_available, library_meta
+        if not library_meta(v):
+            raise ValueError(f"Unknown AutoML library '{v}'")
+        if not is_available(v):
+            raise ValueError(f"AutoML library '{v}' is not available yet")
+        return v
+
+
+class ProjectUpdate(BaseModel):
+    # Deliberately no automl_library — the library is immutable after creation,
+    # enforced here at the type level (the field simply cannot be sent).
+    name: str
+    description: str | None = None
 
 
 class ProjectResponse(BaseModel):
     id: UUID
     name: str
     description: str | None
+    automl_library: str = "autogluon"
+    automl_library_version: str | None = None
     created_at: datetime
     updated_at: datetime
     training_in_progress: bool = False

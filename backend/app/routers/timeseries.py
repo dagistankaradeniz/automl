@@ -1,14 +1,15 @@
 from uuid import UUID
 
-import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database import get_db
+from app.database import get_db, SyncSession
 from app.models.db_models import Dataset, ModelRecord
 from app.schemas.schemas import TimeSeriesTrainRequest
 from app.tasks import train_timeseries_task
+from app.services.automl.registry import LIBRARY_QUEUES, library_meta
+from app.services.automl.dispatch import run_op, library_for_project, library_for_project_sync
 
 router = APIRouter(prefix="/api/timeseries", tags=["timeseries"])
 
@@ -24,25 +25,37 @@ async def start_timeseries_training(body: TimeSeriesTrainRequest, db: AsyncSessi
     if dataset.columns_meta and body.item_id_column and body.item_id_column not in dataset.columns_meta:
         raise HTTPException(status_code=400, detail="Item ID column not found in dataset")
 
+    library = await library_for_project(dataset.project_id, db)
+    meta = library_meta(library) or {}
+    if not meta.get("supports_timeseries"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{meta.get('display_name', library)} does not support time-series forecasting",
+        )
+
     dataset.target_column = body.target_column
     dataset.problem_type = "timeseries"
     dataset.status = "processing"
     dataset.error_message = None
     await db.commit()
 
-    train_timeseries_task.delay(
-        str(body.dataset_id),
-        body.target_column,
-        body.timestamp_column,
-        body.item_id_column,
-        body.forecast_horizon,
-        body.freq,
-        body.time_limit or 3600,
-        body.metric or "auto",
-        body.presets or "medium_quality",
-        body.notes,
-        body.tags,
-        body.version,
+    train_timeseries_task.apply_async(
+        args=[
+            library,
+            str(body.dataset_id),
+            body.target_column,
+            body.timestamp_column,
+            body.item_id_column,
+            body.forecast_horizon,
+            body.freq,
+            body.time_limit or 3600,
+            body.metric or "auto",
+            body.presets or "medium_quality",
+            body.notes,
+            body.tags,
+            body.version,
+        ],
+        queue=LIBRARY_QUEUES.get(library, library),
     )
 
     return {"message": "Training started", "dataset_id": str(body.dataset_id)}
@@ -51,13 +64,8 @@ async def start_timeseries_training(body: TimeSeriesTrainRequest, db: AsyncSessi
 @router.get("/forecast/{model_id}")
 def get_forecast(model_id: UUID):
     """Forecast forward from the end of the model's own training data, for
-    charting historical values next to the prediction (with confidence band)."""
-    # Sync handler: offloaded to a threadpool (blocking AutoGluon inference).
-    from app.database import SyncSession
-    from app.services.file_service import load_full_data
-    from app.services.timeseries_service import prepare_timeseries_data
-    from autogluon.timeseries import TimeSeriesPredictor
-
+    charting historical values next to the prediction (with confidence band).
+    Runs on the project's library worker."""
     session = SyncSession()
     try:
         model = session.query(ModelRecord).filter(ModelRecord.id == model_id).first()
@@ -68,44 +76,12 @@ def get_forecast(model_id: UUID):
         if not dataset or not dataset.timeseries_config:
             raise HTTPException(status_code=400, detail="This model is not a time-series model")
 
-        cfg = dataset.timeseries_config
-        df = load_full_data(dataset.file_path)
-        ts_df = prepare_timeseries_data(df, cfg["timestamp_column"], cfg.get("item_id_column"))
-
-        predictor = TimeSeriesPredictor.load(model.model_path)
-        forecast = predictor.predict(ts_df, model=model.model_name)
-
-        history_points = 60
-        historical: dict = {}
-        for item_id in ts_df.item_ids:
-            series = ts_df.loc[item_id].tail(history_points)
-            historical[str(item_id)] = {
-                "timestamps": [t.isoformat() for t in series.index],
-                "values": [float(v) if pd.notna(v) else None for v in series[dataset.target_column]],
-            }
-
-        forecasts: dict = {}
-        for item_id in forecast.item_ids:
-            series = forecast.loc[item_id]
-            entry = {
-                "timestamps": [t.isoformat() for t in series.index],
-                "mean": [float(v) for v in series["mean"]],
-            }
-            if "0.1" in series.columns and "0.9" in series.columns:
-                entry["low"] = [float(v) for v in series["0.1"]]
-                entry["high"] = [float(v) for v in series["0.9"]]
-            forecasts[str(item_id)] = entry
-
-        return {
+        library = library_for_project_sync(model.project_id, session)
+        return run_op(library, "forecast", {
+            "model_path": model.model_path,
+            "file_path": dataset.file_path,
+            "timeseries_config": dataset.timeseries_config,
             "model_name": model.model_name,
-            "target_column": dataset.target_column,
-            "item_ids": [str(i) for i in ts_df.item_ids],
-            "historical": historical,
-            "forecasts": forecasts,
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        })
     finally:
         session.close()

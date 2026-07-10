@@ -1,0 +1,24 @@
+# Standalone H2O JVM server (client/server mode) — the celery_worker_h2o
+# container connects to this over the network instead of embedding h2o.init()
+# in-process. Avoids per-task JVM boot latency (5-15s) and keeps JVM heap
+# sizing independent of Celery's worker process recycling.
+#
+# H2O 3.46 only supports Java 8-17. Debian bookworm's default apt repos only
+# carry OpenJDK 21/25, so this uses Eclipse Temurin's JRE 17 image directly
+# rather than fighting apt for an old JDK.
+FROM eclipse-temurin:17-jre-jammy
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 python3-pip \
+    && rm -rf /var/lib/apt/lists/*
+
+# Installed purely to obtain its bundled h2o.jar (whose version must match the
+# Python client's exactly) — the server itself runs the jar directly with
+# `java`, no Python process stays running.
+RUN pip3 install --no-cache-dir h2o==3.46.0.11
+
+EXPOSE 54321
+
+# No -ip flag: let H2O auto-detect the container's own address. Passing
+# 0.0.0.0 explicitly makes H2O's interface-discovery fail to start at all.
+CMD java -Xmx${H2O_MAX_HEAP:-2g} -jar "$(python3 -c "import h2o, os; print(os.path.join(os.path.dirname(h2o.__file__), 'backend', 'bin', 'h2o.jar'))")" -port 54321

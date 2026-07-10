@@ -50,6 +50,11 @@ class Project(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(255))
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The AutoML engine for every model in this project — chosen once at
+    # creation and immutable thereafter (drives which per-library worker queue
+    # all training/inference routes to). Existing rows backfill to "autogluon".
+    automl_library: Mapped[str] = mapped_column(String(50), default="autogluon", server_default="autogluon")
+    automl_library_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -89,7 +94,7 @@ class Dataset(Base):
     timeseries_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Live progress while status == "processing" during training: current model
     # being fit, how many have finished, and a time-budget-based percent.
-    # Populated by TrainingProgressCallback in training_service.py; cleared
+    # Populated by the AutoGluon adapter's TrainingProgressCallback; cleared
     # once the run finishes (success or failure). None the rest of the time.
     training_progress: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

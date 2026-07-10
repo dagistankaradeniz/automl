@@ -8,6 +8,7 @@ __pycache__/
 backend/data/
 backend/models/
 backend/celerybeat-schedule
+backend/logs.log
 *.egg-info/
 .venv/
 venv/

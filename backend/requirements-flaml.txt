@@ -1,0 +1,10 @@
+# FLAML worker image = lean base + FLAML (+ its tree-model backends and
+# explainability/plotting deps). Only this worker imports flaml_backend.py.
+-r requirements.txt
+
+flaml[automl]>=2.6.0
+xgboost>=2.0.0
+lightgbm>=4.0.0
+
+shap>=0.46.0
+matplotlib>=3.8.0

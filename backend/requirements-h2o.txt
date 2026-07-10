@@ -1,0 +1,10 @@
+# H2O worker image = lean base + the H2O Python client (connects to the
+# standalone `h2o` JVM server container) + explainability/plotting deps.
+-r requirements.txt
+
+# Pinned so the client always matches the h2o-server image's jar version
+# exactly (H2O requires an exact client/server version match).
+h2o==3.46.0.11
+
+shap>=0.46.0
+matplotlib>=3.8.0

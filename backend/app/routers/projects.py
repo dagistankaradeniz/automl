@@ -7,8 +7,9 @@ from sqlalchemy.orm import joinedload
 
 from app.database import get_db
 from app.models.db_models import Project, Dataset, ModelRecord
-from app.schemas.schemas import ProjectCreate, ProjectResponse
+from app.schemas.schemas import ProjectCreate, ProjectUpdate, ProjectResponse
 from app.services.file_service import delete_dataset_artifacts
+from app.services.automl.registry import list_libraries, library_meta
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -21,9 +22,22 @@ def _has_active_training(project) -> bool:
     )
 
 
+@router.get("/automl-libraries")
+async def get_automl_libraries():
+    """Catalog for the project-creation library picker (each entry annotated
+    with `available` — unavailable ones are shown but can't be selected yet)."""
+    return list_libraries()
+
+
 @router.post("", response_model=ProjectResponse)
 async def create_project(body: ProjectCreate, db: AsyncSession = Depends(get_db)):
-    project = Project(name=body.name, description=body.description)
+    meta = library_meta(body.automl_library) or {}
+    project = Project(
+        name=body.name,
+        description=body.description,
+        automl_library=body.automl_library,
+        automl_library_version=meta.get("version"),
+    )
     db.add(project)
     await db.commit()
     await db.refresh(project)
@@ -58,7 +72,7 @@ async def get_project(project_id: UUID, db: AsyncSession = Depends(get_db)):
 
 
 @router.put("/{project_id}", response_model=ProjectResponse)
-async def update_project(project_id: UUID, body: ProjectCreate, db: AsyncSession = Depends(get_db)):
+async def update_project(project_id: UUID, body: ProjectUpdate, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(Project).where(Project.id == project_id))
     project = result.scalar_one_or_none()
     if not project:

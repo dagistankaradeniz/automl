@@ -28,9 +28,10 @@ function del(url: string) {
 export const projects = {
   list: () => get(`${API}/projects`),
   get: (id: string) => get(`${API}/projects/${id}`),
-  create: (body: { name: string; description?: string }) => post(`${API}/projects`, body),
+  create: (body: { name: string; description?: string; automl_library: string }) => post(`${API}/projects`, body),
   update: (id: string, body: any) => put(`${API}/projects/${id}`, body),
   deleteOne: (id: string) => del(`${API}/projects/${id}`),
+  automlLibraries: () => get(`${API}/projects/automl-libraries`),
 }
 
 export const datasets = {

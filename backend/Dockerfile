@@ -1,3 +1,6 @@
+# Lean image: FastAPI API, celery_beat, and the default-queue worker
+# (dataset processing / EDA / schedule polling). Carries no AutoML library —
+# those live in the per-library worker images (see Dockerfile.autogluon).
 FROM python:3.12-slim AS base
 
 WORKDIR /app
@@ -9,11 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-# nvidia-nccl-cu12 is a transitive xgboost dependency (multi-GPU comms) that's
-# dead weight — torch here is the CPU-only build and there's no GPU in this
-# deployment. Verified xgboost/torch both work fine without it.
-RUN pip install --no-cache-dir -r requirements.txt \
-    && pip uninstall -y nvidia-nccl-cu12
+RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 

@@ -5,6 +5,7 @@ from uuid import UUID
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse, FileResponse
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,8 +14,8 @@ from app.models.db_models import ModelRecord, Dataset, Prediction, Vote, ApiKey,
 from app.schemas.schemas import (
     PredictRequest, SourcePredictRequest, PredictionResponse, VoteCreate, ChampionPredictRequest,
 )
-from app.services.prediction_service import predict, predict_over_dataset
-from app.services.file_service import load_full_data
+from app.services.automl.registry import LIBRARY_QUEUES
+from app.services.automl.dispatch import run_op, library_for_project, library_for_project_sync
 from app.auth import require_api_key
 
 router = APIRouter(prefix="/api/predictions", tags=["predictions"])
@@ -23,10 +24,10 @@ router = APIRouter(prefix="/api/predictions", tags=["predictions"])
 def _run_source_prediction(body: SourcePredictRequest, limit: int) -> dict:
     """Run a project model over an entire uploaded source dataset.
 
-    Sync handler body (FastAPI offloads the calling endpoint to a threadpool so
-    the blocking AutoGluon load + predict doesn't stall the event loop). Stores
-    one Prediction row per scored input row, replacing any previous run for the
-    same source, and returns the columns + rows for immediate display.
+    Sync handler body (FastAPI offloads the calling endpoint to a threadpool).
+    The scoring runs on the project's library worker; this stores one Prediction
+    row per scored input row (replacing any previous run for the same source)
+    and returns the columns + rows for immediate display.
     """
     session = SyncSession()
     try:
@@ -47,9 +48,16 @@ def _run_source_prediction(body: SourcePredictRequest, limit: int) -> dict:
         if not model or not model.model_path or not os.path.isdir(model.model_path):
             raise HTTPException(status_code=400, detail="No trained model available for this project")
 
-        df = load_full_data(dataset.file_path)
+        library = library_for_project_sync(dataset.project_id, session)
         target = body.target_column or dataset.target_column
-        columns, rows = predict_over_dataset(model.model_path, df, target, limit=limit, model_name=model.model_name)
+        result = run_op(library, "predict_source", {
+            "model_path": model.model_path,
+            "file_path": dataset.file_path,
+            "target_column": target,
+            "limit": limit,
+            "model_name": model.model_name,
+        })
+        columns, rows = result["columns"], result["rows"]
 
         # A source is scored once; replace any earlier run so history/detail
         # reflect the latest model choice.
@@ -150,8 +158,9 @@ async def start_batch(body: SourcePredictRequest, db: AsyncSession = Depends(get
     await db.commit()
     await db.refresh(job)
 
+    library = await library_for_project(dataset.project_id, db)
     from app.tasks import batch_score_task
-    batch_score_task.delay(str(job.id))
+    batch_score_task.apply_async(args=[library, str(job.id)], queue=LIBRARY_QUEUES.get(library, library))
 
     return _job_dict(job)
 
@@ -256,10 +265,10 @@ async def external_predict(
     if not model.model_path:
         raise HTTPException(status_code=400, detail="Model path not set")
 
-    try:
-        results = predict(model.model_path, body.data, model_name=model.model_name)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    library = await library_for_project(model.project_id, db)
+    results = await run_in_threadpool(run_op, library, "predict", {
+        "model_path": model.model_path, "data": body.data, "model_name": model.model_name,
+    })
 
     return [
         {"input": r["input"], "prediction": r["prediction"], "probability": r.get("probability")}
@@ -294,10 +303,10 @@ async def external_predict_champion(
     if not model or not model.model_path:
         raise HTTPException(status_code=404, detail="No trained model available for this project")
 
-    try:
-        results = predict(model.model_path, body.data, model_name=model.model_name)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    library = await library_for_project(api_key.project_id, db)
+    results = await run_in_threadpool(run_op, library, "predict", {
+        "model_path": model.model_path, "data": body.data, "model_name": model.model_name,
+    })
 
     return {
         "model_id": str(model.id),

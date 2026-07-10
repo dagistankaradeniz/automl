@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import Header from '../components/Header'
 import Footer from '../components/Footer'
 import Dialog from '../components/Dialog'
+import LibraryBadge from '../components/LibraryBadge'
 
 type ViewMode = 'card' | 'list'
 const VIEW_STORAGE_KEY = 'projectsViewMode'
@@ -12,6 +13,8 @@ export default function ProjectsPage() {
   const [list, setList] = useState<any[]>([])
   const [name, setName] = useState('')
   const [desc, setDesc] = useState('')
+  const [library, setLibrary] = useState('autogluon')
+  const [libraries, setLibraries] = useState<any[]>([])
   const [showNewForm, setShowNewForm] = useState(false)
   const [editing, setEditing] = useState<any>(null)
   const [editName, setEditName] = useState('')
@@ -28,15 +31,21 @@ export default function ProjectsPage() {
   const load = async () => setList(await projects.list())
   useEffect(() => { load() }, [])
 
+  // Load the AutoML library catalog once for the create-project picker.
+  useEffect(() => {
+    projects.automlLibraries().then((libs: any[]) => setLibraries(libs)).catch(() => {})
+  }, [])
+
   useEffect(() => {
     if (showNewForm && nameRef.current) nameRef.current.focus()
   }, [showNewForm])
 
   const create = async () => {
     if (!name.trim()) return
-    const p = await projects.create({ name, description: desc })
+    const p = await projects.create({ name, description: desc, automl_library: library })
     setName('')
     setDesc('')
+    setLibrary('autogluon')
     setShowNewForm(false)
     navigate(`/projects/${p.id}`)
   }
@@ -116,9 +125,10 @@ export default function ProjectsPage() {
 
       <Dialog
         open={showNewForm}
-        onClose={() => { setName(''); setDesc(''); setShowNewForm(false) }}
+        onClose={() => { setName(''); setDesc(''); setLibrary('autogluon'); setShowNewForm(false) }}
         title="Create New Project"
-        subtitle="Start a new project by giving it a name."
+        subtitle="Name it and pick the AutoML engine — the engine can't be changed later."
+        size="lg"
         icon={
           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
@@ -161,6 +171,48 @@ export default function ProjectsPage() {
               className={inputClass}
               placeholder="Optional description"
             />
+          </div>
+          <div className="space-y-1.5">
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+              AutoML engine <span className="text-slate-400 font-normal">— fixed after creation</span>
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {libraries.map((lib: any) => {
+                const selected = library === lib.id
+                const disabled = !lib.available
+                return (
+                  <button
+                    key={lib.id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => setLibrary(lib.id)}
+                    className={`relative text-left rounded-lg border px-3 py-2.5 transition-all ${
+                      selected
+                        ? 'border-brand-500 bg-brand-50 dark:bg-brand-900/20 ring-2 ring-brand-500/30'
+                        : disabled
+                          ? 'border-slate-200 dark:border-slate-700 opacity-50 cursor-not-allowed'
+                          : 'border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-500'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className={`text-sm font-medium ${selected ? 'text-brand-700 dark:text-brand-300' : 'text-slate-800 dark:text-slate-200'}`}>
+                        {lib.display_name}
+                      </span>
+                      <span className="text-[11px] text-slate-400">v{lib.version}</span>
+                      {!lib.available && (
+                        <span className="ml-auto text-[10px] font-medium uppercase tracking-wide text-slate-400 bg-slate-100 dark:bg-slate-600 px-1.5 py-0.5 rounded">Soon</span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5 line-clamp-2">{lib.description}</p>
+                    <div className="flex flex-wrap gap-1 mt-1.5">
+                      {lib.supports_timeseries && <span className="text-[10px] text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-600 px-1.5 py-0.5 rounded">time-series</span>}
+                      {lib.supports_onnx && <span className="text-[10px] text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-600 px-1.5 py-0.5 rounded">ONNX</span>}
+                      {lib.supports_shap && <span className="text-[10px] text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-600 px-1.5 py-0.5 rounded">SHAP</span>}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
           </div>
         </div>
       </Dialog>
@@ -227,7 +279,10 @@ export default function ProjectsPage() {
                       </span>
                     )}
                   </div>
-                  <p className="text-xs text-slate-400 dark:text-slate-500">{new Date(p.created_at).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}</p>
+                  <div className="flex items-center gap-2 mt-1">
+                    <LibraryBadge library={p.automl_library} version={p.automl_library_version} />
+                    <p className="text-xs text-slate-400 dark:text-slate-500">{new Date(p.created_at).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}</p>
+                  </div>
                 </div>
               </div>
               {p.description && <p className="text-sm text-slate-500 dark:text-slate-400 line-clamp-2">{p.description}</p>}
@@ -255,6 +310,7 @@ export default function ProjectsPage() {
                   <td className="px-6 py-3">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="font-medium text-slate-900 dark:text-slate-100 truncate">{p.name}</span>
+                      <LibraryBadge library={p.automl_library} version={p.automl_library_version} />
                       {p.training_in_progress && (
                         <span className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 px-1.5 py-0.5 rounded-full border border-blue-200 dark:border-blue-800 flex-shrink-0">
                           <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />

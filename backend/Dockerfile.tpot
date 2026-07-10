@@ -1,0 +1,25 @@
+# TPOT worker image: lean base deps + TPOT (+ its own tree/boosting backends
+# and explainability/plotting deps).
+FROM python:3.12-slim
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    g++ \
+    libpq-dev \
+    libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt requirements-tpot.txt ./
+RUN pip install --no-cache-dir -r requirements-tpot.txt
+
+COPY . .
+
+# --pool=solo: TPOT's dask-distributed backend spawns its own child
+# processes internally (a Nanny managing dask workers). Celery's default
+# prefork pool runs each task inside an already-daemonic child process, and
+# Python forbids daemonic processes from spawning children of their own
+# ("daemonic processes are not allowed to have children") — confirmed by
+# hitting exactly that AssertionError. solo avoids forking entirely.
+CMD ["celery", "-A", "app.celery_worker", "worker", "--loglevel=info", "-Q", "tpot", "--pool=solo"]

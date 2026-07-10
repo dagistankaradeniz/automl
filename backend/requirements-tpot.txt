@@ -1,0 +1,15 @@
+# TPOT worker image = lean base + TPOT (+ its own tree/boosting backends and
+# explainability/plotting deps). Only this worker imports tpot_backend.py.
+-r requirements.txt
+
+# TPOT 1.1.0 (the current PyPI release — a dask-backed rewrite, not the
+# classic DEAP-based tool) depends on stopit, which still imports the
+# deprecated pkg_resources shim; newer setuptools dropped it entirely.
+setuptools<81
+
+tpot>=1.1.0
+xgboost>=2.0.0
+lightgbm>=4.0.0
+
+shap>=0.46.0
+matplotlib>=3.8.0
