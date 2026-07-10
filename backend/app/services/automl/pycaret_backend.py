@@ -28,6 +28,7 @@ from __future__ import annotations
 import os
 import io
 import json
+import time
 import base64
 import uuid
 from pathlib import Path
@@ -43,6 +44,7 @@ from app.services.preprocessing_service import (
     save_imputers, save_excluded_features,
 )
 from app.services.automl.base import AutoMLBackend
+from app.services.automl.progress import ProgressPoller, write_progress
 
 _MODEL_STEM = "pipeline"  # save_model/load_model auto-append .pkl
 _MAX_MODELS = 8  # leaderboard size cap — keeps a single training run bounded
@@ -127,7 +129,13 @@ class PyCaretBackend(AutoMLBackend):
             data=combined, target=target, session_id=1,
             verbose=False, html=False, n_jobs=1,
         )
-        models_list = exp.compare_models(n_select=_MAX_MODELS, budget_time=budget_minutes, verbose=False)
+
+        start_time = time.time()
+        # compare_models() is one opaque blocking call — PyCaret exposes no
+        # per-model hook, so this is an elapsed/time_limit estimate (same
+        # fallback as TPOT) rather than the exact count FLAML's loop gets.
+        with ProgressPoller(dataset_id, time_limit):
+            models_list = exp.compare_models(n_select=_MAX_MODELS, budget_time=budget_minutes, verbose=False)
         if not isinstance(models_list, list):
             models_list = [models_list]
         leaderboard = exp.pull()  # captured immediately — later calls (predict_model) overwrite pull() state
@@ -135,11 +143,20 @@ class PyCaretBackend(AutoMLBackend):
         metric_col = "Accuracy" if is_classification else "R2"
         greater_is_better = True  # both Accuracy and R2 are "higher is better"
 
+        total_models = len(models_list)
         models = []
         for rank, (model, (_, row)) in enumerate(zip(models_list, leaderboard.head(len(models_list)).iterrows())):
             model_id = f"pycaret_{rank + 1}"
             model_dir = run_dir / model_id
             model_dir.mkdir(parents=True, exist_ok=True)
+
+            # Exact progress for this save+score phase (unlike the search
+            # phase above, each model here is a real, countable checkpoint).
+            write_progress(
+                dataset_id, current_model=model_id, models_done=rank,
+                elapsed_seconds=time.time() - start_time, time_limit=time_limit,
+                percent=95.0 + (rank / total_models) * 4.0,
+            )
 
             exp.save_model(model, str(model_dir / _MODEL_STEM), verbose=False)
             save_imputers(str(model_dir), imputers or {})
@@ -213,7 +230,10 @@ class PyCaretBackend(AutoMLBackend):
             data=series, fh=forecast_horizon, session_id=1, verbose=False,
             fold=min(3, max(2, len(series) // 30)),
         )
-        models_list = exp.compare_models(n_select=_MAX_TS_MODELS, budget_time=budget_minutes, verbose=False)
+
+        start_time = time.time()
+        with ProgressPoller(dataset_id, time_limit):
+            models_list = exp.compare_models(n_select=_MAX_TS_MODELS, budget_time=budget_minutes, verbose=False)
         if not isinstance(models_list, list):
             models_list = [models_list]
         val_lb = exp.pull()  # CV metrics on the training portion, captured immediately
@@ -221,11 +241,18 @@ class PyCaretBackend(AutoMLBackend):
         metric_col = "MAPE"
         greater_is_better = False  # MAPE is a loss metric, like every other adapter's ts convention here
 
+        total_models = len(models_list)
         models = []
         for rank, model in enumerate(models_list):
             model_id = f"pycaret_ts_{rank + 1}"
             model_dir = run_dir / model_id
             model_dir.mkdir(parents=True, exist_ok=True)
+
+            write_progress(
+                dataset_id, current_model=model_id, models_done=rank,
+                elapsed_seconds=time.time() - start_time, time_limit=time_limit,
+                percent=95.0 + (rank / total_models) * 4.0,
+            )
 
             val_score = None
             if rank < len(val_lb) and metric_col in val_lb.columns:

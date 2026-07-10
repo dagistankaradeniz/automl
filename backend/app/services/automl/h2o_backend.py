@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import io
+import time
 import base64
 import uuid
 from pathlib import Path
@@ -33,6 +34,7 @@ from app.services.preprocessing_service import (
     save_imputers, save_excluded_features,
 )
 from app.services.automl.base import AutoMLBackend
+from app.services.automl.progress import ProgressPoller
 
 H2O_HOST = os.environ.get("H2O_HOST", "h2o")
 H2O_PORT = int(os.environ.get("H2O_PORT", "54321"))
@@ -121,7 +123,28 @@ class H2OBackend(AutoMLBackend):
             aml_kwargs["sort_metric"] = metric
 
         aml = H2OAutoML(**aml_kwargs)
-        aml.train(x=features, y=target, training_frame=train_hf, validation_frame=valid_hf, leaderboard_frame=test_hf)
+
+        # H2O's own job API gives real progress (unlike PyCaret/TPOT's opaque
+        # single blocking call) — poll it during the blocking aml.train() so
+        # the UI shows genuine %/current-step instead of an elapsed-time
+        # guess. `poll_start_ms` scopes each sample to jobs from THIS run: the
+        # H2O server is a long-lived shared JVM (see module docstring), so its
+        # job history otherwise accumulates every past training run too.
+        poll_start_ms = int(time.time() * 1000) - 1000
+
+        def _sample():
+            jobs = h2o.api("GET /3/Jobs")["jobs"]
+            recent = [j for j in jobs if (j.get("start_time") or 0) >= poll_start_ms]
+            done = sum(1 for j in recent if j.get("status") == "DONE" and j.get("description") != "Parse")
+            running = [j for j in recent if j.get("status") == "RUNNING"]
+            if not running:
+                return (None, done, None)
+            top = next((j for j in running if j.get("description") == "AutoML build"), running[0])
+            current_step = running[-1].get("description")  # most specific in-flight sub-job
+            return (current_step, done, (top.get("progress") or 0) * 100)
+
+        with ProgressPoller(dataset_id, time_limit, _sample):
+            aml.train(x=features, y=target, training_frame=train_hf, validation_frame=valid_hf, leaderboard_frame=test_hf)
 
         lb = aml.leaderboard.as_data_frame()
         if lb.empty:

@@ -298,7 +298,7 @@ export default function TrainingPage() {
                 {ds.training_progress?.current_model
                   ? `Fitting ${ds.training_progress.current_model}…`
                   : ds.training_progress
-                    ? 'Finalizing…'
+                    ? 'Training…'
                     : 'Starting…'}
                 {ds.training_progress != null && (
                   <> &middot; {ds.training_progress.models_done} model{ds.training_progress.models_done === 1 ? '' : 's'} completed</>
@@ -320,7 +320,7 @@ export default function TrainingPage() {
             </div>
           )}
           <p className="text-xs text-blue-400 dark:text-blue-500 mt-2">
-            Progress is time-budget based (elapsed vs. time limit) — the exact model count is real, the percentage is an estimate since AutoGluon decides how many models to fit as it goes.
+            Percentage is an estimate (time-budget or search-progress based, depending on the AutoML library) — the model count and current step are real.
           </p>
         </div>
       )}

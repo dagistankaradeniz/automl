@@ -40,6 +40,7 @@ from app.services.preprocessing_service import (
     save_imputers, save_excluded_features,
 )
 from app.services.automl.base import AutoMLBackend
+from app.services.automl.progress import ProgressPoller
 
 _MODEL_FILE = "pipeline.pkl"
 
@@ -182,7 +183,11 @@ class TPOTBackend(AutoMLBackend):
             random_state=1,
             verbose=0,
         )
-        tpot.fit(X_train, y_train)
+        # TPOT's dask-based fit() is one opaque blocking call with no
+        # per-generation hook exposed — elapsed/time_limit estimate only,
+        # same fallback PyCaret's compare_models() gets.
+        with ProgressPoller(dataset_id, time_limit):
+            tpot.fit(X_train, y_train)
 
         val_score = None
         try:

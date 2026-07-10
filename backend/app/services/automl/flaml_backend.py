@@ -29,6 +29,7 @@ from __future__ import annotations
 import os
 import io
 import json
+import time
 import base64
 import pickle
 import uuid
@@ -45,6 +46,7 @@ from app.services.preprocessing_service import (
     save_imputers, save_excluded_features,
 )
 from app.services.automl.base import AutoMLBackend
+from app.services.automl.progress import write_progress
 
 # Restricted to tree-based estimators — see module docstring.
 _CANDIDATES = ["lgbm", "xgboost", "rf", "extra_tree"]
@@ -174,9 +176,19 @@ class FLAMLBackend(AutoMLBackend):
         # "presets"/"hyperparameters" are AutoGluon vocabulary with no direct
         # FLAML analog (FLAML's own knob is time_budget, already time_limit).
         per_est_budget = max(5, time_limit // len(_CANDIDATES))
+        start_time = time.time()
+        total_candidates = len(_CANDIDATES)
 
         models = []
         for rank, est in enumerate(_CANDIDATES):
+            # Count-based, not elapsed-based: FLAML fits one candidate at a
+            # time, so "which candidate we're on" is an exact signal, not an
+            # estimate (unlike H2O/PyCaret/TPOT's single opaque search call).
+            write_progress(
+                dataset_id, current_model=est, models_done=rank,
+                elapsed_seconds=time.time() - start_time, time_limit=time_limit,
+                percent=(rank / total_candidates) * 100,
+            )
             try:
                 automl = AutoML()
                 automl.fit(
@@ -267,9 +279,16 @@ class FLAMLBackend(AutoMLBackend):
         # afterward so the saved model can forecast genuinely beyond the last
         # known date (mirrors PyCaret's compare-then-finalize_model pattern).
         half_budget = max(5, per_est_budget // 2)
+        start_time = time.time()
+        total_candidates = len(_TS_CANDIDATES)
 
         models = []
         for rank, est in enumerate(_TS_CANDIDATES):
+            write_progress(
+                dataset_id, current_model=est, models_done=rank,
+                elapsed_seconds=time.time() - start_time, time_limit=time_limit,
+                percent=(rank / total_candidates) * 100,
+            )
             try:
                 eval_automl = AutoML()
                 eval_automl.fit(
