@@ -34,6 +34,13 @@ def reset_stuck_datasets(**kwargs):
         for ds in stuck:
             ds.status = "failed"
             ds.training_progress = None
+            # A worker process only starts fresh on boot/restart — if a
+            # dataset was still "processing" at that moment, its task's
+            # worker died mid-run (crash, restart, OOM) rather than the
+            # training itself failing, so say that plainly instead of
+            # leaving error_message blank (which the UI falls back to a
+            # generic "check the logs" message for).
+            ds.error_message = "Training was interrupted by a worker restart. Please retry."
         session.commit()
         if stuck:
             print(f"[startup] Reset {len(stuck)} stuck dataset(s) from processing to failed")

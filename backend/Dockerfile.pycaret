@@ -13,7 +13,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements-pycaret.txt .
-RUN pip install --no-cache-dir -r requirements-pycaret.txt
+# nvidia-nccl-cu12 is a transitive xgboost dependency (multi-GPU comms) that's
+# dead weight here — CPU-only worker, no GPU in this deployment. Confirmed
+# ~401MB of this image (same fix already applied in Dockerfile.autogluon).
+RUN pip install --no-cache-dir -r requirements-pycaret.txt \
+    && pip uninstall -y nvidia-nccl-cu12
 
 COPY . .
 

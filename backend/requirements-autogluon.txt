@@ -5,7 +5,17 @@
 # Only the subpackages this app trains with — the umbrella `autogluon`
 # metapackage also pulls in autogluon.multimodal (fastai, torchvision, spacy,
 # nltk, pytesseract...), which is unused here and adds ~1GB of dead weight.
-autogluon.tabular[all]>=1.2.0
+#
+# autogluon.tabular's own `[all]` extra goes further than needed too: besides
+# lightgbm/catboost/xgboost/fastai (all genuinely used — confirmed against
+# real trained leaderboards, which include CatBoost/LightGBM/XGBoost/
+# NeuralNetFastAI/NeuralNetTorch) and ray (bagging) and skl2onnx (ONNX
+# export), `[all]` also pulls in tabpfn/tabicl/tabdpt/tabm/realmlp/mitra/
+# imodels/skex — experimental/niche model families this app's default
+# presets never actually try (confirmed empirically: none show up in any
+# trained leaderboard). `mitra` alone drags in `transformers` (~115MB) for
+# a model type nothing here uses.
+autogluon.tabular[lightgbm,catboost,xgboost,fastai,skl2onnx,ray]>=1.2.0
 autogluon.timeseries>=1.2.0
 
 shap>=0.46.0

@@ -35,8 +35,15 @@ services:
       timeout: 5s
       retries: 5
 
+  # --appendonly yes: without this Redis only snapshots to disk periodically
+  # (RDB), and had NO volume at all before this — any restart lost every
+  # queued/in-flight Celery task with zero trace. AOF fsyncs each write, so a
+  # restart (planned or crash) replays the log instead of starting empty.
   redis:
     image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
     ports:
       - "6379:6379"
     healthcheck:
@@ -205,3 +212,4 @@ services:
 volumes:
   pgdata:
   data:
+  redis_data:
