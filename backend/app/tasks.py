@@ -1,3 +1,4 @@
+import sys
 import uuid
 import shutil
 from datetime import datetime
@@ -9,7 +10,7 @@ from app.celery_worker import celery_app
 from app.config import settings
 from app.database import SyncSession
 from app.models.db_models import (
-    Dataset, ModelRecord, TrainingStatus, ModelStatus, TrainingSchedule, PredictionJob,
+    Dataset, ModelRecord, Project, TrainingStatus, ModelStatus, TrainingSchedule, PredictionJob,
 )
 from app.services.file_service import load_full_data
 from app.services.eda_service import run_eda
@@ -26,11 +27,45 @@ from app.services.automl.registry import get_backend, LIBRARY_QUEUES
 STUCK_STATUSES = {"processing"}
 
 
+def _this_worker_queue() -> str | None:
+    """The single `-Q <name>` this worker process was started with (see each
+    `celery_worker_*` service's command in docker-compose.yml) — every
+    worker consumes exactly one queue. None if not found (e.g. celery beat,
+    or running outside a `celery worker` command)."""
+    argv = sys.argv
+    for i, arg in enumerate(argv):
+        if arg in ("-Q", "--queues") and i + 1 < len(argv):
+            return argv[i + 1].split(",")[0].strip()
+        if arg.startswith("--queues="):
+            return arg.split("=", 1)[1].split(",")[0].strip()
+    return None
+
+
 @signals.worker_process_init.connect
 def reset_stuck_datasets(**kwargs):
+    """Runs on every worker process boot — cleans up datasets orphaned by a
+    crash/restart mid-task. Must be scoped to what THIS worker could actually
+    have orphaned: only train_models_task/train_timeseries_task run on a
+    library queue (h2o/flaml/pycaret/tpot/autogluon), routed per-call based
+    on the project's automl_library — so a library worker can only match
+    "processing" datasets under projects using that same library. The
+    "default" queue (process_dataset/run_eda_task/check_schedules — see
+    celery_worker.py) never trains anything itself, so it excludes datasets
+    with live training_progress instead, to avoid clobbering an in-flight
+    training run on some OTHER (untouched) library queue just because this
+    unrelated worker restarted. Before this scoping, restarting ANY one
+    worker (e.g. to pick up an unrelated code change) reset EVERY
+    "processing" dataset project-wide, killing real, healthy training runs
+    on other queues as collateral damage — confirmed the hard way twice."""
+    queue = _this_worker_queue()
     session = SyncSession()
     try:
-        stuck = session.query(Dataset).filter(Dataset.status.in_(STUCK_STATUSES)).all()
+        q = session.query(Dataset).filter(Dataset.status.in_(STUCK_STATUSES))
+        if queue and queue != "default":
+            q = q.join(Project, Dataset.project_id == Project.id).filter(Project.automl_library == queue)
+        else:
+            q = q.filter(Dataset.training_progress.is_(None))
+        stuck = q.all()
         for ds in stuck:
             ds.status = "failed"
             ds.training_progress = None
@@ -151,7 +186,11 @@ def train_models_task(self, library: str, dataset_id: str, target: str, problem_
         excluded_features = dataset.excluded_features or []
         dataset.status = "processing"
         dataset.error_message = None
-        dataset.training_progress = None
+        # Non-null (not None) from the same commit that flips status to
+        # "processing" — reset_stuck_datasets()'s default-queue branch relies
+        # on this being non-null to recognize "a training task genuinely owns
+        # this" immediately, with no gap before the first real progress tick.
+        dataset.training_progress = {"current_model": None, "models_done": 0, "elapsed_seconds": 0.0, "time_limit": time_limit, "percent": 0.0}
         session.commit()
         session.close()
 
@@ -259,7 +298,11 @@ def train_timeseries_task(self, library: str, dataset_id: str, target: str, time
         file_path = dataset.file_path
         dataset.status = "processing"
         dataset.error_message = None
-        dataset.training_progress = None
+        # See train_models_task's identical comment — non-null from this same
+        # commit so reset_stuck_datasets()'s default-queue branch never has a
+        # gap where it could mistake this for an orphaned process_dataset/
+        # run_eda_task run.
+        dataset.training_progress = {"current_model": None, "models_done": 0, "elapsed_seconds": 0.0, "time_limit": time_limit, "percent": 0.0}
         session.commit()
         session.close()
 
