@@ -239,6 +239,15 @@ class ScheduleCreate(BaseModel):
     presets: str = "medium_quality"
 
 
+class ScheduleUpdate(BaseModel):
+    dataset_id: UUID
+    cron_expression: str
+    target_column: str | None = None
+    problem_type: str | None = None
+    time_limit: int = 3600
+    presets: str = "medium_quality"
+
+
 class ScheduleResponse(BaseModel):
     id: UUID
     project_id: UUID

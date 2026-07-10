@@ -1,8 +1,17 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { useParams } from 'react-router-dom'
 import cronstrue from 'cronstrue'
 import { api, datasets } from '../api'
 import Dialog from '../components/Dialog'
+
+const defaultForm = {
+  dataset_id: '',
+  cron_expression: '0 0 * * *',
+  target_column: '',
+  problem_type: '',
+  time_limit: 3600,
+  presets: 'medium_quality',
+}
 
 export default function SchedulesPage() {
   const { projectId } = useParams()
@@ -11,14 +20,13 @@ export default function SchedulesPage() {
   const [loading, setLoading] = useState(true)
   const [showCreate, setShowCreate] = useState(false)
   const [creating, setCreating] = useState(false)
-  const [form, setForm] = useState({
-    dataset_id: '',
-    cron_expression: '0 0 * * *',
-    target_column: '',
-    problem_type: '',
-    time_limit: 3600,
-    presets: 'medium_quality',
-  })
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [form, setForm] = useState(defaultForm)
+  // openEdit() pre-fills target_column from the saved schedule; the dataset-
+  // change effect below would otherwise immediately overwrite that with the
+  // dataset's own last-used target as soon as dataset_id changes to load the
+  // edited schedule's value — skip exactly that one auto-fill.
+  const skipAutoFillRef = useRef(false)
 
   const loadAll = async () => {
     if (!projectId) return
@@ -40,6 +48,7 @@ export default function SchedulesPage() {
   // whenever the selected dataset changes, so the common case needs no typing.
   useEffect(() => {
     if (!selectedDataset) return
+    if (skipAutoFillRef.current) { skipAutoFillRef.current = false; return }
     setForm(f => ({ ...f, target_column: selectedDataset.target_column || '' }))
   }, [form.dataset_id])
 
@@ -52,17 +61,46 @@ export default function SchedulesPage() {
     }
   }, [form.cron_expression])
 
-  const handleCreate = async () => {
+  const handleSave = async () => {
     if (!projectId || !form.dataset_id) return
     setCreating(true)
     try {
-      await api.createSchedule(projectId, form)
-      setShowCreate(false)
+      if (editingId) {
+        await api.updateSchedule(editingId, form)
+      } else {
+        await api.createSchedule(projectId, form)
+      }
+      closeDialog()
       await loadAll()
     } catch {
-      alert('Failed to create schedule')
+      alert(editingId ? 'Failed to update schedule' : 'Failed to create schedule')
     }
     setCreating(false)
+  }
+
+  const openCreate = () => {
+    setForm(defaultForm)
+    setEditingId(null)
+    setShowCreate(true)
+  }
+
+  const openEdit = (s: any) => {
+    skipAutoFillRef.current = true
+    setForm({
+      dataset_id: s.dataset_id,
+      cron_expression: s.cron_expression,
+      target_column: s.target_column || '',
+      problem_type: s.problem_type || '',
+      time_limit: s.time_limit,
+      presets: s.presets,
+    })
+    setEditingId(s.id)
+    setShowCreate(true)
+  }
+
+  const closeDialog = () => {
+    setShowCreate(false)
+    setEditingId(null)
   }
 
   const handleDelete = async (schedId: string) => {
@@ -96,7 +134,7 @@ export default function SchedulesPage() {
     <div>
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Scheduled Retraining</h1>
-        <button onClick={() => setShowCreate(true)} className="text-sm font-medium bg-gradient-to-r from-brand-600 to-cyan-600 hover:from-brand-700 hover:to-cyan-700 text-white px-4 py-2 rounded-lg transition-all shadow-sm">
+        <button onClick={openCreate} className="text-sm font-medium bg-gradient-to-r from-brand-600 to-cyan-600 hover:from-brand-700 hover:to-cyan-700 text-white px-4 py-2 rounded-lg transition-all shadow-sm">
           Add Schedule
         </button>
       </div>
@@ -127,6 +165,9 @@ export default function SchedulesPage() {
                 </div>
               </div>
               <div className="flex gap-1.5">
+                <button onClick={() => openEdit(s)} className="text-xs font-medium px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-600 transition-all">
+                  Edit
+                </button>
                 <button onClick={() => handleToggle(s.id)} className="text-xs font-medium px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-600 transition-all">
                   {s.active ? 'Pause' : 'Resume'}
                 </button>
@@ -141,12 +182,12 @@ export default function SchedulesPage() {
 
       <Dialog
         open={showCreate}
-        onClose={() => setShowCreate(false)}
-        title="New Schedule"
+        onClose={closeDialog}
+        title={editingId ? 'Edit Schedule' : 'New Schedule'}
         footer={<>
-          <button onClick={() => setShowCreate(false)} className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-700 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors">Cancel</button>
-          <button onClick={handleCreate} disabled={creating || !form.dataset_id} className="px-4 py-2 text-sm font-medium text-white bg-gradient-to-r from-brand-600 to-cyan-600 rounded-lg hover:from-brand-700 hover:to-cyan-700 disabled:opacity-40 transition-all">
-            {creating ? 'Creating...' : 'Create'}
+          <button onClick={closeDialog} className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-700 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors">Cancel</button>
+          <button onClick={handleSave} disabled={creating || !form.dataset_id} className="px-4 py-2 text-sm font-medium text-white bg-gradient-to-r from-brand-600 to-cyan-600 rounded-lg hover:from-brand-700 hover:to-cyan-700 disabled:opacity-40 transition-all">
+            {creating ? 'Saving...' : editingId ? 'Save' : 'Create'}
           </button>
         </>}
       >

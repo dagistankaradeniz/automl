@@ -122,6 +122,7 @@ export const api = {
   toggleApiKey: (keyId: string) => post(`${API}/api-keys/${keyId}/toggle`),
   listSchedules: (projectId: string) => get(`${API}/schedules/${projectId}`),
   createSchedule: (projectId: string, body: any) => post(`${API}/schedules/${projectId}`, body),
+  updateSchedule: (scheduleId: string, body: any) => put(`${API}/schedules/${scheduleId}`, body),
   deleteSchedule: (scheduleId: string) => del(`${API}/schedules/${scheduleId}`),
   toggleSchedule: (scheduleId: string) => post(`${API}/schedules/${scheduleId}/toggle`),
   downloadModel: (modelId: string) => fetch(`${API}/training/models/${modelId}/download`).then(handleResponse),
