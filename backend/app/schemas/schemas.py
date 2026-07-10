@@ -83,6 +83,7 @@ class EDAResult(BaseModel):
     categorical_stats: dict[str, dict] | None
     correlations: dict[str, dict[str, float]] | None
     suggested_preprocessing: dict[str, list[str]]
+    timeseries: dict | None = None
 
 
 class PreprocessingConfig(BaseModel):

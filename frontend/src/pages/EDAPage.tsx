@@ -189,6 +189,95 @@ export default function EDAPage() {
             )}
           </div>
 
+          {edaResults.timeseries && (
+            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 p-6 transition-colors">
+              <div className="flex items-center gap-2.5 mb-1 pb-3 border-b border-slate-100 dark:border-slate-700">
+                <div className="w-8 h-8 rounded-lg bg-cyan-50 dark:bg-cyan-900/30 flex items-center justify-center">
+                  <svg className="w-4 h-4 text-cyan-600 dark:text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                </div>
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">Time Series Analysis</h2>
+                <span className="text-xs font-mono bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400 px-2 py-0.5 rounded">
+                  {edaResults.timeseries.timestamp_column}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mb-4 mt-3">
+                Detected a likely timestamp column and analyzed it — trend direction and lag-based seasonality
+                (autocorrelation at natural periods for the detected frequency) per numeric column. This is a
+                heuristic screen, not a formal decomposition — treat it as a pointer for which columns and periods
+                to look at more closely, e.g. in <span className="font-medium text-slate-600 dark:text-slate-300">Time Series</span> training.
+              </p>
+              <div className="flex flex-wrap gap-2 mb-5">
+                {edaResults.timeseries.date_range && (
+                  <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                    {edaResults.timeseries.date_range.start.slice(0, 10)} &rarr; {edaResults.timeseries.date_range.end.slice(0, 10)}
+                  </span>
+                )}
+                <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                  {edaResults.timeseries.n_rows} rows parsed
+                  {edaResults.timeseries.parse_success_rate < 1 && ` (${Math.round(edaResults.timeseries.parse_success_rate * 100)}% of column)`}
+                </span>
+                <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                  {edaResults.timeseries.inferred_freq
+                    ? `frequency: ${edaResults.timeseries.inferred_freq}`
+                    : edaResults.timeseries.typical_gap
+                      ? `typical gap: ${edaResults.timeseries.typical_gap} (irregular)`
+                      : 'frequency: irregular'}
+                </span>
+                {edaResults.timeseries.duplicate_timestamps > 0 && (
+                  <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300">
+                    {edaResults.timeseries.duplicate_timestamps} duplicate timestamps
+                  </span>
+                )}
+                {edaResults.timeseries.missing_periods > 0 && (
+                  <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300">
+                    {edaResults.timeseries.missing_periods} gaps in the series
+                  </span>
+                )}
+              </div>
+              {Object.keys(edaResults.timeseries.columns).length > 0 && (
+                <div className="overflow-x-auto">
+                  <table className="min-w-full text-sm">
+                    <thead>
+                      <tr className="bg-slate-50 dark:bg-slate-700/50">
+                        <th className="px-4 py-3 text-left text-xs font-medium text-slate-500 dark:text-slate-300 uppercase tracking-wider">Column</th>
+                        <th className="px-4 py-3 text-left text-xs font-medium text-slate-500 dark:text-slate-300 uppercase tracking-wider">Trend</th>
+                        <th className="px-4 py-3 text-left text-xs font-medium text-slate-500 dark:text-slate-300 uppercase tracking-wider">Seasonality</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
+                      {Object.entries(edaResults.timeseries.columns).map(([col, info]: [string, any]) => (
+                        <tr key={col} className="hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors">
+                          <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">{col}</td>
+                          <td className="px-4 py-3 text-slate-700 dark:text-slate-300">
+                            <span className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full ${
+                              info.trend.direction === 'increasing' ? 'bg-green-50 dark:bg-green-900/30 text-green-700 dark:text-green-300'
+                                : info.trend.direction === 'decreasing' ? 'bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-300'
+                                : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                            }`}>
+                              {info.trend.direction}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-slate-700 dark:text-slate-300">
+                            {info.seasonality.detected ? (
+                              <span className="text-xs">
+                                <span className="font-medium text-cyan-700 dark:text-cyan-300">{info.seasonality.period_label}</span>
+                                {' '}(lag {info.seasonality.period}, acf {info.seasonality.strength})
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400 dark:text-slate-500">none detected</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
           {biasReport && (
             <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 p-6 transition-colors">
               <div className="flex items-center gap-2.5 mb-1 pb-3 border-b border-slate-100 dark:border-slate-700">
